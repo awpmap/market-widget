@@ -183,15 +183,17 @@ function sumText(now){
   const L = E.planNextUp(E.planEvents(now, {days:30, earn:plEarn()}), now, 1), ev = L[0];
   if (!ev) return "";
   if (ev.k === "earn") return `${evName(ev)} ${ev.today ? "today" : E.planDayWord(ev.d, etNow().date)}`;
-  if (ev.past) return `${ev.name} just out`;
+  if (ev.past) return `${ev.name} ${plRes(ev) || "just out"}`;
   if (ev.today && (ev.k === "opex" || ev.k === "quad")) return `${ev.name} today`;
   return `${ev.name} ${ev.today ? "today " + timeStr(ev.t) : "in " + E.planLeft(ev.t - now)}`;
 }
+/* a released number (6.5): "−6K vs +50K" once MW has read it */
+const plRes = ev => ev.past && typeof econShort === "function" ? econShort(ev.k, ev.d) : "";
 function cardHtml(ev, i, now){
-  const fed = isFed(ev), left = evLeft(ev, now), who = ev.k === "earn" ? ev.syms.slice(0, 4).map(s => s.sym).join(", ") + (ev.syms.length > 4 ? " +" + (ev.syms.length - 4) : "") : ev.ref && ev.timed ? ev.ref : "";
+  const fed = isFed(ev), res = plRes(ev), left = res || evLeft(ev, now), who = ev.k === "earn" ? ev.syms.slice(0, 4).map(s => s.sym).join(", ") + (ev.syms.length > 4 ? " +" + (ev.syms.length - 4) : "") : ev.ref && ev.timed ? ev.ref : "";
   return `<div class="pl-nx${fed ? " fed" : ""}${ev.today ? " today" : ""}${i === 0 ? " first" : ""}" title="${esc(evFull(ev))}">
     <div class="pl-nx-t"><b>${esc(evName(ev))}</b>${ev.today ? `<i class="pl-bd now">TODAY</i>` : ""}${ev.tentative ? `<i class="pl-bd">tentative</i>` : ""}</div>
-    <div class="pl-nx-c num">${esc(left)}</div>
+    <div class="pl-nx-c num${res ? " res" : ""}">${esc(left)}</div>
     <div class="pl-nx-w">${esc(dayLbl(ev.d))} · ${esc(evWhen(ev))}${ev.timed ? " " + esc(tzAbbr(ev.t)) : ""}${who ? `<br><span class="muted">${esc(who)}</span>` : ""}</div></div>`;
 }
 function listHtml(events, now){
@@ -201,7 +203,7 @@ function listHtml(events, now){
     const fed = isFed(ev), left = evLeft(ev, now);
     const name = ev.k === "earn"
       ? `<b>Earnings</b> <small>${esc(ev.ref)}</small><div class="pl-sy">${ev.syms.map(s => `<span class="pl-sym${s.mine ? " mine" : ""}" title="${esc(s.sym + (s.mine ? "" : " (chip bellwether)") + ": " + (erTip(s.sym) || ""))}">${esc(s.sym)}</span>`).join("")}</div>`
-      : `<b>${esc(ev.name)}</b>${ev.ref ? ` <small>${esc(ev.ref)}</small>` : ""}`;
+      : `<b>${esc(ev.name)}</b>${ev.ref ? ` <small>${esc(ev.ref)}</small>` : ""}${plRes(ev) ? ` <span class="pl-res num">${esc(plRes(ev))}</span>` : ""}`;
     html += `<div class="pl-er ${ev.k}${fed ? " fed" : ""}${ev.big >= 3 ? " big" : ""}${ev.past ? " past" : ""}${ev.today ? " today" : ""}" title="${esc(ev.k === "earn" ? ev.tip : evFull(ev))}">
       <span class="pl-et num">${esc(evWhen(ev))}</span><span class="pl-en">${name}</span>
       <span class="pl-eb">${ev.today ? `<i class="pl-bd now">TODAY</i>` : ""}${ev.sep ? `<i class="pl-bd" title="This meeting also brings new projections (the dot plot).">projections</i>` : ""}${ev.tentative ? `<i class="pl-bd">tentative</i>` : ""}${fed && !ev.today ? `<i class="pl-bd fed">FED</i>` : ""}</span>
@@ -371,6 +373,8 @@ const PL_CSS = `
 .pl-er{display:grid;grid-template-columns:76px minmax(0,1fr) auto auto;align-items:baseline;gap:4px 8px;padding:5px 7px;border-radius:7px;font-size:12px;border-left:3px solid transparent}
 .pl-er:nth-child(odd){background:color-mix(in srgb,var(--surface-2) 55%,transparent)}
 .pl-er.past{opacity:.55}
+.pl-res{font-size:10.5px;font-weight:600;color:var(--accent);margin-left:4px}
+.pl-nx-c.res{font-size:12px;color:var(--accent)}
 .pl-er.big .pl-en b{font-weight:700}
 .pl-er.fed{border-left-color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,var(--surface-2))}
 .pl-er.fed.today{background:color-mix(in srgb,var(--warn) 17%,var(--surface-2))}

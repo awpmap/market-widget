@@ -7,7 +7,7 @@
 (function (root) {
 "use strict";
 const E = {};
-E.VERSION = "6.4.0";
+E.VERSION = "6.5.0";
 
 /* ====================================================================================
    1. Calendar (NYSE). Source: NYSE Group release of 2025-12-23, "2026, 2027 and 2028 Holiday
@@ -90,6 +90,14 @@ E.session = function (now, mstat, opts) {
   }
   if (mc.ph === "pre" || mc.ph === "after" || mc.ph === "overnight") return {s:"ext", label:mc.label};
   return {s:"closed", label: mc.ph === "pause" ? "Nightly pause" : mc.label};
+};
+
+/* news pop-ups (6.4.1, MR K's rule): only in pre-market and regular hours on a trading day, 4:00 am to the close ET
+   (1:00 pm on an early-close day). Never after hours, overnight, on a weekend or a holiday. The list keeps updating. */
+E.newsPingOk = function (now, mstat, opts) {
+  const ss = E.session(now, mstat, opts);
+  if (ss.s === "open") return true;
+  return E.marketClock(now, opts).ph === "pre";
 };
 
 /* ====================================================================================
@@ -1927,6 +1935,196 @@ E.searchName = function (name) {
   const n = String(name || "").replace(/[,.]/g, " ").replace(/\b(Inc|Corp|Corporation|Co|Ltd|Limited|PLC|plc|Holdings?|Group|N ?V|S ?A|AG|SE|SpA|ADR|Class [A-C]|Common Stock|Ordinary Shares|The)\b/gi, " ").replace(/\s+/g, " ").trim();
   return n.length >= 4 ? n : "";
 };
+
+/* ====================================================================================
+   ===== ECON BEGIN: economic release results (6.5). =====
+   After a scheduled release (jobs report, CPI, PPI, FOMC, GDP, PCE, retail sales) MW reads the result
+   from the publisher's own page (BLS, Fed, BEA), falls back to FRED (St. Louis Fed, keyless CSV) when the
+   page can't be read, and takes the forecast (consensus) from the free ForexFactory weekly calendar.
+   Every reader below is a plain function of the page text; a page for a different release date is ignored.
+   ==================================================================================== */
+E.ECON_MONTHS = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+/* fields: id, label, unit ("k" thousands change, "chg" % change, "lvl" % level, "rate" policy range),
+   ff = ForexFactory title, fred = [series, how] (how: "diff" change in level, "mom"/"yoy" % change, "lvl" level) */
+E.ECON = {
+  jobs:  {name:"Jobs report", src:"BLS", link:"https://www.bls.gov/news.release/empsit.nr0.htm", page:"https://www.bls.gov/news.release/empsit.nr0.htm",
+          fields:[{id:"nfp", label:"Payrolls", unit:"k", ff:/^non-?farm employment change$/i, fred:["PAYEMS", "diff"], main:1},
+                  {id:"ur", label:"Unemployment", unit:"lvl", ff:/^unemployment rate$/i, fred:["UNRATE", "lvl"]},
+                  {id:"ahe", label:"Wages m/m", unit:"chg", ff:/^average hourly earnings m\/m$/i, fred:["CES0500000003", "mom"]}]},
+  cpi:   {name:"CPI", src:"BLS", link:"https://www.bls.gov/news.release/cpi.nr0.htm", page:"https://www.bls.gov/news.release/cpi.nr0.htm",
+          fields:[{id:"m", label:"CPI m/m", unit:"chg", ff:/^cpi m\/m$/i, fred:["CPIAUCSL", "mom"], main:1},
+                  {id:"y", label:"CPI y/y", unit:"chg", ff:/^cpi y\/y$/i, fred:["CPIAUCSL", "yoy"]},
+                  {id:"cm", label:"Core m/m", unit:"chg", ff:/^core cpi m\/m$/i, fred:["CPILFESL", "mom"]},
+                  {id:"cy", label:"Core y/y", unit:"chg", ff:/^core cpi y\/y$/i, fred:["CPILFESL", "yoy"]}]},
+  ppi:   {name:"PPI", src:"BLS", link:"https://www.bls.gov/news.release/ppi.nr0.htm", page:"https://www.bls.gov/news.release/ppi.nr0.htm",
+          fields:[{id:"m", label:"PPI m/m", unit:"chg", ff:/^ppi m\/m$/i, fred:["PPIFIS", "mom"], main:1},
+                  {id:"y", label:"PPI y/y", unit:"chg", ff:/^ppi y\/y$/i, fred:["PPIFIS", "yoy"]},
+                  {id:"cm", label:"Core m/m", unit:"chg", ff:/^core ppi m\/m$/i}]},
+  pce:   {name:"PCE inflation", src:"BEA", link:"https://www.bea.gov/data/personal-consumption-expenditures-price-index", page:"",
+          fields:[{id:"cm", label:"Core PCE m/m", unit:"chg", ff:/^core pce price index m\/m$/i, fred:["PCEPILFE", "mom"], main:1},
+                  {id:"cy", label:"Core PCE y/y", unit:"chg", ff:/^core pce price index y\/y$/i, fred:["PCEPILFE", "yoy"]},
+                  {id:"m", label:"PCE m/m", unit:"chg", ff:/^pce price index m\/m$/i, fred:["PCEPI", "mom"]},
+                  {id:"y", label:"PCE y/y", unit:"chg", ff:/^pce price index y\/y$/i, fred:["PCEPI", "yoy"]}]},
+  gdp:   {name:"GDP", src:"BEA", link:"https://www.bea.gov/data/gdp/gross-domestic-product", page:"https://www.bea.gov/data/gdp/gross-domestic-product",
+          fields:[{id:"q", label:"GDP (annual rate)", unit:"chg", ff:/^(advance |prelim |final )?gdp q\/q$/i, fred:["A191RL1Q225SBEA", "lvl"], main:1}]},
+  retail:{name:"Retail sales", src:"Census", link:"https://www.census.gov/retail/index.html", page:"",
+          fields:[{id:"m", label:"Retail m/m", unit:"chg", ff:/^retail sales m\/m$/i, fred:["RSAFS", "mom"], main:1},
+                  {id:"cm", label:"Ex-autos m/m", unit:"chg", ff:/^core retail sales m\/m$/i, fred:["RSFSXMV", "mom"]}]},
+  fomc:  {name:"FOMC decision", src:"Fed", link:"https://www.federalreserve.gov/newsevents/pressreleases.htm", page:"",
+          fields:[{id:"rate", label:"Fed funds", unit:"rate", ff:/^federal funds rate$/i, main:1}]}
+};
+E.ECON_KEYS = Object.keys(E.ECON);
+/* the Fed posts the statement at a predictable address on decision day */
+E.econPage = (k, d) => k === "fomc" ? "https://www.federalreserve.gov/newsevents/pressreleases/monetary" + d.replace(/-/g, "") + "a.htm" : (E.ECON[k] || {}).page || "";
+E.econLink = (k, d) => k === "fomc" ? E.econPage(k, d) : (E.ECON[k] || {}).link || "";
+/* which month (or quarter start) a release covers: "2026-11" from the published schedule's "November" */
+E.econRef = function (k, d) {
+  const row = ((E.PLAN_DATES || {})[k] || []).find(r => r[0] === d), ref = row ? String(row[1]) : "";
+  let y = +d.slice(0, 4), m;
+  const q = /^Q([1-4])/.exec(ref);
+  if (q) m = (+q[1] - 1) * 3 + 1;
+  else { const i = E.ECON_MONTHS.indexOf(ref.toLowerCase().split(/\s/)[0]); m = i >= 0 ? i + 1 : (+d.slice(5, 7) === 1 ? 12 : +d.slice(5, 7) - 1); }
+  if (m > +d.slice(5, 7) || (q && m + 2 >= +d.slice(5, 7))) y--;   // December data comes out in January; a quarter comes out after it ends
+  return y + "-" + String(m).padStart(2, "0");
+};
+E.htmlText = s => String(s || "").replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&rsquo;|&#8217;/g, "'").replace(/&ndash;|&#8211;|&mdash;|&#8212;|&minus;/g, "-")
+  .replace(/\s+/g, " ").trim();
+/* "Friday, December 4, 2026" -> "2026-12-04": the first long date after `after` (a regex), else the first in the text */
+E.econDateIn = function (text, after) {
+  let t = String(text || "");
+  if (after) { const m = after.exec(t); if (!m) return ""; t = t.slice(m.index, m.index + 220); }
+  const m = /(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})/i.exec(t);
+  return m ? m[3] + "-" + String(E.ECON_MONTHS.indexOf(m[1].toLowerCase()) + 1).padStart(2, "0") + "-" + m[2].padStart(2, "0") : "";
+};
+E.econNum = s => { const v = parseFloat(String(s).replace(/[,\s+]/g, "").replace(/[−–]/g, "-")); return isFinite(v) ? v : null; };
+const UPW = "increased|rose|advanced|climbed|gained|edged up|moved up|jumped|was up|added", DNW = "decreased|declined|fell|dropped|edged down|moved down|slipped|was down|lost";
+/* the first "<verb> 0.3 percent" in a stretch of text, signed by the verb; "unchanged" is 0 */
+E.econChg = function (seg) {
+  const re = new RegExp("\\b(" + UPW + "|" + DNW + "|(?:was|were|remained) (?:essentially )?unchanged|unchanged)\\b(?:\\s+(?:by\\s+)?([\\d.]+)\\s*percent)?", "ig");
+  let m;
+  while ((m = re.exec(seg))) {
+    if (/unchanged/i.test(m[1])) return 0;
+    if (m[2] != null) return new RegExp("^(" + DNW + ")$", "i").test(m[1]) ? -(+m[2]) : +m[2];
+  }
+  return null;
+};
+const after = (t, re, n) => { const m = re.exec(t); return m ? t.slice(m.index + m[0].length, m.index + m[0].length + (n || 220)) : ""; };
+/* official pages -> {date, v:{field: value}, p:{field: prior}} ; date is the release date the page names */
+E.econParsePage = function (k, html) {
+  const t = E.htmlText(html), v = {}, p = {};
+  const put = (o, id, x) => { if (x != null && isFinite(x)) o[id] = x; };
+  let date = "";
+  if (k === "jobs") {
+    date = E.econDateIn(t, /embargoed until/i);
+    const s = after(t, /Total nonfarm payroll employment/i, 160).split(/, and the unemployment/i)[0];
+    const par = /\(([+\-−]?\s?[\d,]+)\)/.exec(s);
+    if (par) put(v, "nfp", E.econNum(par[1]) / 1000);
+    else {
+      const m = new RegExp("\\b(" + UPW + "|" + DNW + ")\\b(?:\\s+by)?\\s+([\\d,]+)", "i").exec(s);
+      if (m) put(v, "nfp", (new RegExp("^(" + DNW + ")$", "i").test(m[1]) ? -1 : 1) * E.econNum(m[2]) / 1000);
+      else if (/unchanged/i.test(s)) put(v, "nfp", 0);
+    }
+    const u = /([\d.]+)\s*percent/.exec(after(t, /the unemployment rate/i, 90)); if (u) put(v, "ur", +u[1]);
+    const a = after(t, /average hourly earnings for all employees on private nonfarm payrolls/i, 160), am = /,\s*or\s*([\d.]+)\s*percent/i.exec(a);
+    if (am) put(v, "ahe", (new RegExp("\\b(" + DNW + ")\\b", "i").test(a.slice(0, am.index)) ? -1 : 1) * +am[1]);
+    else if (/unchanged/i.test(a.slice(0, 40))) put(v, "ahe", 0);
+    // prior month: "the change for October was revised down by 21,000, from +165,000 to +144,000"
+    const re = /for (\w+) was revised (?:up|down) by [\d,]+,? from ([+\-−]?[\d,]+) to ([+\-−]?[\d,]+)/gi; let m, last = null;
+    while ((m = re.exec(t))) last = m;
+    if (last) put(p, "nfp", E.econNum(last[3]) / 1000);
+  } else if (k === "cpi") {
+    date = E.econDateIn(t, /embargoed until/i);
+    put(v, "m", E.econChg(after(t, /\(CPI-U\)/, 120)));
+    const pr = /after (rising|increasing|falling|declining|edging up|edging down|advancing|being unchanged)\s*(?:([\d.]+)\s*percent)?/i.exec(after(t, /\(CPI-U\)/, 260));
+    if (pr) put(p, "m", /unchanged/i.test(pr[1]) ? 0 : (/fall|declin|down/i.test(pr[1]) ? -1 : 1) * +pr[2]);
+    put(v, "y", E.econChg(after(t, /Over the last 12 months, the all items index/i, 80)));
+    put(v, "cm", E.econChg(after(t, /The index for all items less food and energy/i, 80)));
+    put(v, "cy", E.econChg(after(t, /The all items less food and energy index/i, 80)));
+  } else if (k === "ppi") {
+    date = E.econDateIn(t, /embargoed until/i);
+    put(v, "m", E.econChg(after(t, /Producer Price Index for final demand/i, 100)));
+    const pr = /Final demand prices (advanced|rose|increased|edged up|declined|fell|decreased|edged down|were unchanged)\s*(?:([\d.]+)\s*percent)?/i.exec(t);
+    if (pr) put(p, "m", /unchanged/i.test(pr[1]) ? 0 : (/declin|fell|decreas|down/i.test(pr[1]) ? -1 : 1) * +pr[2]);
+    const y = /index for final demand (\w+(?: \w+)?) ([\d.]+) percent for the 12 months/i.exec(t);
+    if (y) put(v, "y", (new RegExp("^(" + DNW + ")$", "i").test(y[1]) ? -1 : 1) * +y[2]);
+    put(v, "cm", E.econChg(after(t, /final demand less foods, energy, and trade services/i, 100)));
+  } else if (k === "gdp") {
+    date = E.econDateIn(t, /Current release/i);
+    const m = /Real gross domestic product \(GDP\) (increased|decreased|rose|fell|declined) at an annual rate of ([\d.]+) percent/i.exec(t);
+    if (m) put(v, "q", (/decreas|fell|declin/i.test(m[1]) ? -1 : 1) * +m[2]);
+  } else if (k === "fomc") {
+    const m = /decided to (lower|reduce|raise|increase|maintain|keep|hold|leave)[^.]{0,60}?target range for the federal funds rate(?: unchanged)?\s*(?:by ([\d\/ -]+?) percentage points?\s*)?(?:to|at)\s*([\d\/-]+)\s*to\s*([\d\/-]+)\s*percent/i.exec(t);
+    if (m) {
+      const fr = s => { s = String(s).trim(); const mm = /^(\d+)(?:-(\d+)\/(\d+))?$/.exec(s), f = /^(\d+)\/(\d+)$/.exec(s); return mm ? +mm[1] + (mm[2] ? +mm[2] / +mm[3] : 0) : f ? +f[1] / +f[2] : null; };
+      const lo = fr(m[3]), hi = fr(m[4]), by = m[2] ? fr(m[2]) : 0, dir = /lower|reduce/i.test(m[1]) ? -1 : /raise|increase/i.test(m[1]) ? 1 : 0;
+      if (lo != null && hi != null) { v.rate = hi; v.lo = lo; v.move = Math.round(dir * (by || 0) * 100); p.rate = +(hi - dir * (by || 0)).toFixed(4); }
+    }
+    date = E.econDateIn(t);
+  }
+  return {date, v, p};
+};
+/* FRED's keyless CSV ("observation_date,PAYEMS\n2026-10-01,159500") -> [[date, value]] */
+E.fredParse = function (csv) {
+  return String(csv || "").split(/\r?\n/).slice(1).map(l => l.split(",")).filter(r => r.length >= 2 && /^\d{4}-\d{2}-\d{2}$/.test(r[0]) && r[1] !== "." && isFinite(+r[1])).map(r => [r[0], +r[1]]);
+};
+/* one field from a FRED series for the month (or quarter) the release covers; null when FRED doesn't have it yet */
+E.fredField = function (rows, how, ref) {
+  const i = rows.findIndex(r => r[0].slice(0, 7) === ref); if (i < 0) return null;
+  const at = j => j >= 0 && j < rows.length ? rows[j][1] : null, val = j => {
+    if (how === "lvl") return at(j);
+    if (how === "diff") return at(j) != null && at(j - 1) != null ? Math.round(at(j) - at(j - 1)) : null;
+    if (how === "mom") return at(j) != null && at(j - 1) ? +((at(j) / at(j - 1) - 1) * 100).toFixed(1) : null;
+    if (how === "yoy") { if (j < 0 || at(j) == null) return null; const ym = (+rows[j][0].slice(0, 4) - 1) + rows[j][0].slice(4, 7), b = rows.find(r => r[0].slice(0, 7) === ym); return b && b[1] ? +((at(j) / b[1] - 1) * 100).toFixed(1) : null; }   // by date: a missing month can't shift it
+    return null;
+  };
+  return {v:val(i), p:val(i - 1)};
+};
+/* ForexFactory weekly calendar (US rows only) -> {field: {f, pv}} for one release */
+E.ffParse = function (j) { return (Array.isArray(j) ? j : []).filter(x => x && /^USD$/i.test(x.country || "")).map(x => ({title:String(x.title || ""), t:Date.parse(x.date), f:String(x.forecast || "").trim(), pv:String(x.previous || "").trim(), a:String(x.actual || "").trim()})).filter(x => isFinite(x.t)); };
+E.ffMatch = function (list, k, d) {
+  const out = {}, K = E.ECON[k]; if (!K) return out;
+  (list || []).forEach(x => { if (E.etDateOf(x.t) !== d) return; K.fields.forEach(f => { if (f.ff && f.ff.test(x.title) && !out[f.id]) out[f.id] = {f:x.f, pv:x.pv, a:x.a}; }); });
+  return out;
+};
+/* "50K" -> 50, "0.3%" -> 0.3, "3.75%" -> 3.75 */
+E.ffNum = s => { const m = /([+\-−]?[\d.]+)\s*([KMB])?/i.exec(String(s || "")); if (!m) return null; const v = E.econNum(m[1]); return v == null ? null : m[2] && /M/i.test(m[2]) ? v * 1000 : m[2] && /B/i.test(m[2]) ? v * 1e6 : v; };
+/* a figure in a release's own style */
+E.econFmt = function (unit, v, x) {
+  if (v == null || !isFinite(v)) return "—";
+  if (unit === "k") return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(Math.round(v)).toLocaleString("en-US") + "K";
+  if (unit === "rate") return (x != null ? +x.toFixed(2) + "–" : "") + (+v.toFixed(2)) + "%";
+  if (unit === "lvl") return v.toFixed(1) + "%";
+  return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1) + "%";
+};
+/* the result card: one row per field with actual, forecast, prior and the surprise. r = {v, p, src} (official or FRED); ff from E.ffMatch */
+E.econRows = function (k, r, ff) {
+  const K = E.ECON[k]; if (!K) return [];
+  r = r || {v:{}, p:{}}; ff = ff || {};
+  return K.fields.map(f => {
+    const a = r.v[f.id], F = ff[f.id] || {}, fc = E.ffNum(F.f), pr = r.p[f.id] != null ? r.p[f.id] : E.ffNum(F.pv);
+    const row = {id:f.id, label:f.label, unit:f.unit, main:!!f.main, a:a != null ? a : null, f:fc, p:pr != null ? pr : null,
+      as:E.econFmt(f.unit, a, f.unit === "rate" ? r.v.lo : null), fs:F.f ? (f.unit === "k" ? E.econFmt("k", fc) : f.unit === "rate" ? F.f : E.econFmt(f.unit, fc)) : "",
+      ps:pr != null ? E.econFmt(f.unit, pr) : ""};
+    if (row.a != null && row.f != null) { const dlt = row.a - row.f, tol = f.unit === "k" ? 5 : 0.05; row.vs = Math.abs(dlt) < tol ? "in line" : dlt > 0 ? "above" : "below"; row.dlt = dlt; }
+    if (f.unit === "rate" && r.v.move != null) row.move = r.v.move;
+    return row;
+  });
+};
+/* one line for the strip and pop-up: "Payrolls −6K vs +50K est. (prior +144K) · Unemployment 4.0% vs 4.0%" */
+E.econLine = function (rows, n) {
+  return rows.filter(x => x.a != null).slice(0, n || 3).map(x => {
+    if (x.unit === "rate") return (x.move ? (x.move < 0 ? "cut " : "hike ") + Math.abs(x.move) + " bp to " : x.move === 0 ? "held at " : "") + x.as + (x.fs ? " (expected " + x.fs + ")" : "");
+    return x.label + " " + x.as + (x.fs ? " vs " + x.fs + " est." : "") + (x.main && x.ps ? " (prior " + x.ps + ")" : "");
+  }).join(" · ");
+};
+/* every kind with a result card, and the release events from the published schedule within [from, to] */
+E.econEvents = function (from, to) {
+  return (E.PLAN_EVENTS || []).filter(ev => E.ECON[ev.k] && ev.t >= from && ev.t <= to).map(ev => ({k:ev.k, d:ev.d, t:ev.t, name:E.ECON[ev.k].name, ref:ev.ref, id:ev.k + "|" + ev.d}));
+};
+/* how often to look for a result: every 15 s for the first 5 minutes, every minute to 2 hours, then every 10 minutes to a day */
+E.econPollMs = function (sinceRelease) { return sinceRelease < 5 * 60e3 ? 15e3 : sinceRelease < 2 * 3600e3 ? 60e3 : 10 * 60e3; };
+/* ===== ECON END ===== */
 
 if (typeof module !== "undefined" && module.exports) module.exports = E;
 else root.MWE = E;

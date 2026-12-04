@@ -942,7 +942,7 @@ for (const OLD of [false, true]) {
   const W = () => p9.evaluate(() => window.__wire);
   const w0 = await W();
   check(w0.calls.some(u => /globenewswire/.test(u)) && w0.calls.some(u => /prnewswire/.test(u)) && w0.calls.some(u => /getcurrent/.test(u)) && w0.calls.some(u => /federalreserve/.test(u)), "the desktop app reads GlobeNewswire, PR Newswire, SEC and the Fed through the shell");
-  check(w0.calls.every(u => /^https:\/\/(www\.globenewswire\.com|www\.prnewswire\.com|feed\.businesswire\.com|feeds\.newsfilecorp\.com|www\.sec\.gov|www\.federalreserve\.gov|www\.bls\.gov)\//.test(u)), "it only asks for public news feeds");
+  check(w0.calls.every(u => /^https:\/\/(www\.globenewswire\.com|www\.prnewswire\.com|feed\.businesswire\.com|feeds\.newsfilecorp\.com|www\.sec\.gov|www\.federalreserve\.gov|www\.bls\.gov|fred\.stlouisfed\.org|nfs\.faireconomy\.media|www\.bea\.gov)\//.test(u)), "it only asks for public news feeds (and, from 6.5, the release results)");
   const tape = await p9.locator("#nw-body .nw.lv").allInnerTexts();
   check(tape.length >= 6 && /Beta Test Co/.test(tape.join("|")) && /Gamma Test filed 8-K: exec\/board change/.test(tape.join("|")) && /(AAA|CCC) filed 4: insider trade/.test(tape.join("|")), "Live shows wires, an 8-K in plain words and an insider filing for a watched ticker (" + tape.length + " lines)");
   check(await p9.locator('#nw-body .nw.lv .nw-b.b-filing').count() >= 2 && await p9.locator('#nw-body .nw.lv .nw-b.b-macro', {hasText:"FED"}).count() === 1 && await p9.locator('#nw-body .nw.lv .nw-b.b-wire', {hasText:"GNW"}).count() >= 2, "each line carries its source badge (wire, filing, Fed)");
@@ -1640,6 +1640,87 @@ console.log("Translation and world press (6.4)");
   check(/Beispiel AG hebt/.test(await p10.locator("#nw-body").innerText()), "with translation off, the original shows");
   check(errs10.length === 0, "no page errors in the translation checks" + (errs10.length ? ": " + [...new Set(errs10)].slice(0, 4).join(" | ") : ""));
   await ctx10.close();
+}
+
+/* ---------- 6.5: economic release results and Settings → Notifications (a fake desktop app; release text in BLS wording, numbers made up) ---------- */
+console.log("Economic results and notifications (6.5)");
+{
+  const ctxE = await browser.newContext({viewport:{width:420, height:900}, timezoneId:"America/Chicago"});
+  const pE = await ctxE.newPage(); await mock(pE);
+  const errsE = []; pE.on("pageerror", e => errsE.push(e.message)); pE.on("console", m => { if (m.type() === "error" && !/Failed to load resource|sentry/i.test(m.text())) errsE.push(m.text()); });
+  let tE = Date.parse("2026-12-04T13:20:00Z");   // 7:20 New York, jobs report day
+  await pE.addInitScript(() => {
+    if (!sessionStorage.getItem("seeded")){ sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify({key:"test", refresh:60, sound:"off", wireOff:{gnw:1, prn:1, bw:1, nf:1, sec:1, secco:1, secpr:1, fed:1, bls:1, alp:1, fh:1, intl:1}})); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0"));
+      localStorage.setItem("mwlab_cfg", JSON.stringify({holdings:[{sym:"AAA", shares:10, acct:"Taxable"}], fixed:[], watch:[{sym:"AAA"}]})); }
+    const W = window.__ec = {calls:[], notes:[], out:false};
+    const page = `<html><body><pre>Transmission of material in this news release is embargoed until 8:30 a.m. (ET) Friday, December 4, 2026
+Total nonfarm payroll employment was essentially unchanged in November (-6,000), and the unemployment rate changed little
+at 4.0 percent, the U.S. Bureau of Labor Statistics reported today. In November, average hourly earnings for all employees on private nonfarm payrolls increased by 8 cents, or 0.2 percent, to $38.10.
+The change in total nonfarm payroll employment for September was revised down by 57,000, from +60,000 to +3,000, and the change for October was revised down by 21,000, from +165,000 to +144,000.</pre></body></html>`;
+    const oldPage = page.replace("December 4, 2026", "November 6, 2026");
+    const ff = JSON.stringify([{title:"Non-Farm Employment Change", country:"USD", date:"2026-12-04T08:30:00-05:00", impact:"High", forecast:"50K", previous:"119K"},
+      {title:"Unemployment Rate", country:"USD", date:"2026-12-04T08:30:00-05:00", impact:"High", forecast:"4.0%", previous:"4.1%"},
+      {title:"Average Hourly Earnings m/m", country:"USD", date:"2026-12-04T08:30:00-05:00", impact:"High", forecast:"0.3%", previous:"0.4%"},
+      {title:"CPI m/m", country:"USD", date:"2026-12-10T08:30:00-05:00", impact:"High", forecast:"0.3%", previous:"0.4%"}]);
+    window.__TAURI__ = {
+      core:{invoke: async (cmd, args) => {
+        if (cmd === "shell_fetch"){ W.calls.push(args.url);
+          if (/faireconomy/.test(args.url)) return {status:200, body:ff, etag:"", modified:"", ms:80};
+          if (/empsit/.test(args.url)) return {status:200, body:W.out ? page : oldPage, etag:"", modified:"", ms:90};
+          if (/fred\.stlouisfed/.test(args.url)) return {status:200, body:"observation_date,X\n", etag:"", modified:"", ms:90};
+          return {status:404, body:"", etag:"", modified:"", ms:50}; }
+        if (cmd === "shell_notify"){ W.notes.push(args); return null; }
+        if (cmd === "shell_state") return {version:"1.4.0", on_top:false, autostart:true, start_hidden:false, hotkey:true, hotkey_ok:true, hotkey_label:"Ctrl+Alt+M"};
+        if (cmd === "shell_logs") return "";
+        return null; }},
+      event:{listen: async () => () => {}},
+      window:{getCurrentWindow: () => ({minimize: async () => {}, startDragging: async () => {}, setAlwaysOnTop: async () => {}, isAlwaysOnTop: async () => false, hide: async () => {}, show: async () => {}, setFocus: async () => {}})},
+      opener:{openUrl: async () => {}}
+    };
+  });
+  await pE.clock.install({time:tE});
+  const adv = async (ms, step = 1000) => { for (let t = 0; t < ms; t += step) { tE += step; simNow = tE; await pE.clock.runFor(step); await pE.waitForTimeout(20); } };
+  simNow = tE; Object.keys(px).forEach(k => delete px[k]);
+  await pE.goto(BASE); await adv(20000, 1000);
+  const EC = () => pE.evaluate(() => window.__ec);
+  check((await EC()).calls.some(u => /faireconomy/.test(u)), "the forecast calendar is read ahead of the release");
+  check(/Jobs report/.test(await pE.locator("#mk-body .macro").first().innerText()), "before 8:30 the strip counts down to the jobs report");
+  // the release: BLS posts the page at 8:30
+  await adv(60*60e3 + 10*60e3 - 20000 - 2*60e3, 5000);   // to 8:28
+  await pE.evaluate(() => { window.__ec.out = true; });
+  await adv(4*60e3, 2000);   // to 8:32
+  const strip = await pE.locator("#mk-body .macro.out").innerText().catch(() => "");
+  check(/Payrolls −6K vs \+50K est\. \(prior \+144K\)/.test(strip) && /Unemployment 4\.0%/.test(strip), "after the release the strip shows actual vs forecast vs prior (" + strip.replace(/\s+/g, " ").slice(0, 120) + ")");
+  check(await pE.locator('#mk-body .macro.out a.ec-src[href="https://www.bls.gov/news.release/empsit.nr0.htm"]').count() === 1, "with a link to the official BLS release");
+  const n = (await EC()).notes;
+  check(n.length === 1 && /Jobs report out/.test(n[0].title) && /−6K vs \+50K/.test(n[0].body), "one pop-up when the numbers arrive (" + JSON.stringify(n.map(x => x.title)) + ")");
+  await pE.locator("#mk-body .macro.out").click(); await adv(300, 100);
+  const card = await pE.locator("#mk-body .ec-card").first().innerText();
+  check(/Actual/.test(card) && /Forecast/.test(card) && /Prior/.test(card) && /▼ below/.test(card) && /= in line/.test(card) && /Wages m\/m/.test(card), "clicking opens the full card: actual, forecast, prior, above/below");
+  if (SHOTS) { await pE.locator("#sec-markets, [data-sec=markets]").first().screenshot({path:path.join(SHOTS, "18-econ-results.png")}).catch(() => pE.screenshot({path:path.join(SHOTS, "18-econ-results.png")})); }
+  await adv(5*60e3, 5000);
+  check((await EC()).notes.length === 1, "the result pops up only once");
+  check((await EC()).calls.every(u => /^https:\/\/(www\.bls\.gov|www\.bea\.gov|www\.federalreserve\.gov|fred\.stlouisfed\.org|nfs\.faireconomy\.media|www\.census\.gov)\//.test(u)), "it only reads the publishers, FRED and the forecast calendar" + ((await EC()).calls.filter(u => !/^https:\/\/(www\.bls\.gov|www\.bea\.gov|www\.federalreserve\.gov|fred\.stlouisfed\.org|nfs\.faireconomy\.media|www\.census\.gov)\//.test(u)).slice(0, 3).join(" ")));
+  // Settings → Notifications
+  await pE.evaluate(() => openSheet("notif")); await adv(300, 100);
+  const st = await pE.locator("#shBody").innerText();
+  check(/Quiet hours/.test(st) && /Economic releases/.test(st) && /Recent pop-ups/.test(st) && /Jobs report out/.test(st) && /Phone alerts/.test(st), "Settings → Notifications has sound, price, news, economic, quiet hours, phone and the recent pop-ups");
+  if (SHOTS) await pE.screenshot({path:path.join(SHOTS, "19-notifications.png"), fullPage:true});
+  await pE.locator('#shBody [data-ek="cpi"]').uncheck(); await adv(200, 100);
+  check(await pE.evaluate(() => settings.nt.econKinds.cpi === false), "an economic release type can be switched off");
+  await pE.locator("#nQOn").check(); await adv(200, 100);
+  await pE.evaluate(() => { ntSet("qFrom", "00:00"); ntSet("qTo", "23:59"); });
+  const n0 = (await EC()).notes.length;
+  await pE.evaluate(() => { const now = Date.now(); wirePing([{id:"q1", h:"Example news in quiet hours", url:"https://example.com/q1", t:now, seen:now, src:"Example", syms:["AAA"], w:"gnw"}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0, "quiet hours keep news pop-ups away");
+  await pE.evaluate(() => { ntSet("qOn", false); ntSet("newsMute", "AAA"); const now = Date.now(); wirePing([{id:"q2", h:"Example news for a muted ticker", url:"https://example.com/q2", t:now, seen:now, src:"Example", syms:["AAA"], w:"gnw"}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0, "a ticker on the never-pop-up list stays quiet");
+  await pE.evaluate(() => closeSheet());
+  check(errsE.length === 0, "no page errors in the economic results checks" + (errsE.length ? ": " + [...new Set(errsE)].slice(0, 4).join(" | ") : ""));
+  await ctxE.close();
 }
 
 await browser.close(); server.close();

@@ -1123,7 +1123,7 @@ function updateBadge(){
 }
 function markSeen(){ const f = firedToday(); f.unseen = 0; f.unseenSyms = []; store.set("fired", f); updateBadge(); }
 let bannerSyms = [], bannerDay = "", lastLoud = 0, lastToast = 0, lastAlertAt = 0, heldToasts = [];   // held: {sym, msg}
-const QUIET_MS = 5*60e3;   // in a flush: at most one sound and one pop-up every 5 minutes (new levels always get through)
+// in a flush: at most one sound and one pop-up per gap (Settings → Notifications, 5 minutes unless changed; new price alerts always get through)
 function notify(list, T){
   const rank = {level:0, vwap:1, fast:1, red:1, sig:1, hd:2, off:3, near:5, test:6};
   list = list.slice().sort((a,b)=>(rank[a.kind]??4)-(rank[b.kind]??4));
@@ -1138,16 +1138,17 @@ function notify(list, T){
   b.classList.remove("show"); void b.offsetWidth; b.classList.add("show");
   const now = Date.now(), hasLevel = list.some(a => a.kind === "level"), isTest = main.kind === "test";
   lastAlertAt = Date.now();
-  // sound: levels always; other alerts at most once per QUIET_MS
+  // sound: levels always; other alerts at most once per gap
   if (!urgent.length) return;   // heads-ups stay in the window: banner only, no sound or pop-up
-  if (settings.sound === "on" && (hasLevel || isTest || now - lastLoud > QUIET_MS)){ beep(main.kind === "near" ? 1 : 3); lastLoud = now; }
+  if ((isTest ? settings.sound === "on" : soundOk("price")) && (hasLevel || isTest || now - lastLoud > ntGapMs())){ beep(main.kind === "near" ? 1 : 3); lastLoud = now; }
   // one Windows pop-up per batch; heads-ups never ride along with urgent alerts
   const body = urgent.map(a => a.msg);
-  if (hasLevel || isTest || now - lastToast > QUIET_MS){
+  if (!isTest && (!nt("pricePop") || quietNow("price"))){ ntLogAdd("price", "Market alert", body.join("\n"), true); }
+  else if (hasLevel || isTest || now - lastToast > ntGapMs()){
     // newest (and most important) line leads; anything held earlier rides along as "+N more"
     const lines = [...body, ...takeHeld().map(h => h.msg)]; lastToast = now;
     showToast("Market alert", lines[0] + (lines.length > 1 ? `\n+${lines.length-1} more in MW` : ""), (main.id||"x") + "@" + bannerDay, true);
-  } else { heldToasts.push(...urgent.map(a => ({sym:a.sym, msg:a.msg}))); setTimeout(flushToasts, QUIET_MS - (now - lastToast) + 500); }
+  } else { heldToasts.push(...urgent.map(a => ({sym:a.sym, msg:a.msg}))); setTimeout(flushToasts, ntGapMs() - (now - lastToast) + 500); }
   // phone: by default only "MW has a new alert" goes to the public ntfy server; tickers and prices stay on this PC (R8)
   if (settings.ntfy) sendNtfy(E.ntfyBody(isTest ? [{msg:main.msg}] : urgent, settings.ntfyFull, APP_NAME), isTest ? "MW test" : "MW alert", "high").then(ok => {
     if (!ok && isTest) toast("The phone alert didn't go through. Check the ntfy topic");
@@ -1165,7 +1166,7 @@ function sendNtfy(body, title, prio){
 // held lines skip tickers you have since snoozed or muted, and everything while alerts are paused
 function takeHeld(){ const h = heldToasts.splice(0); return pausedNow() ? [] : h.filter(x => !x.sym || !snoozed(x.sym)); }
 function flushToasts(){
-  if (!heldToasts.length || Date.now() - lastToast < QUIET_MS) return;
+  if (!heldToasts.length || Date.now() - lastToast < ntGapMs()) return;
   const lines = takeHeld().map(h => h.msg); if (!lines.length) return; lastToast = Date.now();
   showToast("Market alert", lines[0] + (lines.length > 1 ? `\n+${lines.length-1} more in MW` : ""), "held@" + lastToast, true);
 }
@@ -1181,7 +1182,8 @@ function togglePause(){
   settings.pauseUntil = pausedNow() ? 0 : Date.now() + minsToMidnightET()*60e3;
   saveSettings(); toast(settings.pauseUntil ? "Alerts paused until tomorrow" : "Alerts back on"); renderAll(); updateTray();
 }
-async function showToast(title, body, tag, sticky){
+async function showToast(title, body, tag, sticky, kind){
+  ntLogAdd(kind || (/^test/.test(tag || "") ? "test" : "price"), title, body);
   if (NATIVE){ nat.invoke("shell_notify", {title, body}).catch(e => { lastErr = "Windows pop-up failed: " + e + ". Check Windows Settings → Notifications for Market Widget."; $("err").textContent = lastErr; }); return; }
   try{
     if (!("Notification" in window) || Notification.permission !== "granted") return;
@@ -1197,7 +1199,7 @@ function beep(times){
     for (let i=0;i<times;i++){
       const o = ac.createOscillator(), g = ac.createGain(); o.type = "sine"; o.frequency.value = 880 - i*120;
       o.connect(g); g.connect(ac.destination); const t = ac.currentTime + i*0.28;
-      g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(0.22,t+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t+0.22);
+      g.gain.setValueAtTime(0.0001,t); g.gain.exponentialRampToValueAtTime(ntVol(),t+0.02); g.gain.exponentialRampToValueAtTime(0.0001,t+0.22);
       o.start(t); o.stop(t+0.25);
     }
   }catch(e){}
@@ -1260,8 +1262,179 @@ function macroHtml(){
   const ev = M.list[0]; if (!ev) return "";
   const tip = "Coming up:\n" + M.list.map(x => `${x.name}: ${macroWhen(x.t)} ${tzAbbr(x.t)}${x.past ? " (just out)" : ""}`).join("\n") + "\n\n" + ev.tip + "\nDates from the Fed, BLS and BEA published schedules.";
   const txt = ev.past ? `<b>${esc(ev.name)}</b> just out at ${timeStr(ev.t)}` : ev.today ? `<b>${esc(ev.name)}</b> today at ${timeStr(ev.t)} · in ${fmtLeft(ev.t - now)}` : `Next: <b>${esc(ev.name)}</b> ${macroWhen(ev.t)} · in ${fmtLeft(ev.t - now)}`;
-  return `<div class="macro ${ev.today ? "today" : ""}" title="${esc(tip)}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/></svg><span>${txt}</span></div>`;
+  return `<div class="macro ${ev.today ? "today" : ""}" data-act="econ" role="button" tabindex="0" title="${esc(tip + "\n\nClick for the latest results: actual, forecast and prior.")}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/></svg><span>${txt}</span><svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" style="${settings.econOpen ? "" : "transform:rotate(-90deg)"}"><path d="M4 6l4 4 4-4"/></svg></div>`;
 }
+/* ---------- economic release results (6.5) ----------
+   After a release on the published schedule passes, MW reads the numbers from the publisher's page (BLS, Fed, BEA)
+   through the desktop app, falls back to FRED, and adds the forecast from the free ForexFactory weekly calendar.
+   Stored on this PC only: econ (results by "kind|date"), ffcal (forecasts). */
+let econ = store.get("econ", {}), ffCal = store.get("ffcal", {at:0, list:[], err:""});
+const econSt = {busy:false, ffBusy:false, fred:{}, noWeb:false, needApp:false};
+const FF_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
+function econSave(){ Object.keys(econ).sort((a, b) => econ[b].t - econ[a].t).slice(40).forEach(i => delete econ[i]); store.set("econ", econ); }
+async function econGet(url){
+  if (NATIVE && wireNative !== false){
+    try{ const r = await nat.invoke("shell_fetch", {url, etag:"", modified:"", contact:""}); wireNative = true; return r; }
+    catch(e){ const m = String(e && e.message || e); if (/not a news feed host/i.test(m)) econSt.needApp = true; throw new Error(m); }
+  }
+  econSt.noWeb = true;   // a browser can't read these sites (they send no CORS headers): only the desktop app can
+  throw new Error(NATIVE ? "update the desktop app to 1.4" : "needs the MW desktop app");
+}
+async function fredRows(series, ref){
+  const c = econSt.fred[series];
+  if (c && Date.now() - c.at < 2*60e3) return c.rows;
+  const y = +ref.slice(0, 4) - 2, url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=" + encodeURIComponent(series) + "&cosd=" + y + ref.slice(4) + "-01";
+  try{ const r = await econGet(url); const rows = r.status === 200 ? E.fredParse(r.body) : null; econSt.fred[series] = {at:Date.now(), rows}; return rows; }
+  catch(e){ econSt.fred[series] = {at:Date.now(), rows:null}; return null; }
+}
+async function ffLoad(force){
+  const now = Date.now();
+  if (econSt.ffBusy || (!force && now - (ffCal.at || 0) < 4*3600e3) || now - (ffCal.at || 0) < 60*60e3 && force === "soon") return;
+  econSt.ffBusy = true;
+  try{
+    const r = await econGet(FF_URL);
+    if (r.status === 200){ const L = E.ffParse(JSON.parse(r.body)), keep = (ffCal.list || []).filter(x => now - x.t < 21*864e5 && !L.some(y => y.title === x.title && y.t === x.t));
+      ffCal = {at:now, list:[...keep, ...L].slice(-600), err:""}; }
+    else { ffCal.err = "the forecast calendar answered " + r.status; ffCal.at = now - 3*3600e3; }   // try again in about an hour
+  }catch(e){ ffCal.err = String(e && e.message || e).slice(0, 100); ffCal.at = now - 3*3600e3; }
+  finally{ econSt.ffBusy = false; store.set("ffcal", ffCal); }
+}
+async function econPoll(ev){
+  const K = E.ECON[ev.k], R = econ[ev.id] || (econ[ev.id] = {k:ev.k, d:ev.d, t:ev.t, ref:ev.ref, v:{}, p:{}, src:""}), page = E.econPage(ev.k, ev.d), now = Date.now();
+  R.tries = (R.tries || 0) + 1; R.err = "";
+  if (page){
+    try{ const r = await econGet(page);
+      if (r.status === 200){ const P = E.econParsePage(ev.k, r.body);
+        if (P.date === ev.d && Object.keys(P.v).length){ Object.assign(R.v, P.v); Object.keys(P.p).forEach(f => { if (R.p[f] == null || R.src !== "FRED") R.p[f] = P.p[f]; }); R.src = K.src; R.official = 1; } }
+      else if (r.status !== 404) R.err = K.src + " answered " + r.status;
+    }catch(e){ R.err = String(e && e.message || e).slice(0, 100); }
+  }
+  // FRED for anything still missing (a later GDP estimate is the same quarter, so only the first one is read there)
+  const ref = E.econRef(ev.k, ev.d);
+  for (const f of K.fields){
+    if (!f.fred || R.v[f.id] != null || (ev.k === "gdp" && !/first|advance/i.test(ev.ref || ""))) continue;
+    const rows = await fredRows(f.fred[0], ref); if (!rows) continue;
+    const x = E.fredField(rows, f.fred[1], ref);
+    if (x && x.v != null){ R.v[f.id] = x.v; if (R.p[f.id] == null && x.p != null) R.p[f.id] = x.p; if (!R.src) R.src = "FRED"; }
+  }
+  const main = K.fields.find(f => f.main), got = main && R.v[main.id] != null, age = Date.now() - ev.t;
+  R.at = Date.now();
+  if (got && !R.first){ R.first = R.at; econNotify(ev, R); mwLog("info", "economic release read: " + ev.name + " " + ev.d + " from " + R.src); }
+  R.done = !!got && (K.fields.every(f => R.v[f.id] != null || !f.fred) || age > 2*3600e3);
+  if (!got && age > 24*3600e3) R.done = R.gave = true;
+  R.next = Date.now() + (econSt.noWeb && !NATIVE ? 6*3600e3 : E.econPollMs(age));
+  econSave();
+  safe("markets", renderMarkets); if (typeof plRender === "function") safe("plan", plRender);
+}
+function econTick(){
+  const now = Date.now();
+  if (!NATIVE || wireNative === false) return;   // the strip still links the official release
+  if (E.econEvents(now, now + 40*60e3).length) ffLoad("soon"); else ffLoad(false);
+  econHeadsUp(now);
+  if (econSt.busy) return;
+  const ev = E.econEvents(now - 7*864e5, now).filter(x => { const R = econ[x.id]; return !(R && (R.done || R.next > now)); }).sort((a, b) => b.t - a.t)[0];
+  if (!ev) return;
+  econSt.busy = true; econPoll(ev).catch(e => mwLog("warn", "economic release: " + (e && e.message || e))).finally(() => { econSt.busy = false; });
+}
+function econRows(ev){ return E.econRows(ev.k, econ[ev.id], E.ffMatch(ffCal.list, ev.k, ev.d)); }
+/* the headline figure for the Game plan: "−6K vs +50K" */
+function econShort(k, d){
+  const R = econ[k + "|" + d]; if (!R) return "";
+  const m = E.econRows(k, R, E.ffMatch(ffCal.list, k, d)).find(x => x.main && x.a != null);
+  return m ? (m.unit === "rate" ? (m.move ? (m.move < 0 ? "cut " : "hike ") + Math.abs(m.move) + " bp" : m.move === 0 ? "held" : m.as) : m.as + (m.fs ? " vs " + m.fs : "")) : "";
+}
+const ECON_ICON = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 13.5h11M4 11V8M7 11V5M10 11V7M13 11V3"/></svg>`;
+function econWaitText(ev){
+  if (!NATIVE) return "numbers show in the MW desktop app; the official release has them now";
+  if (wireNative === false) return "update the desktop app to see the numbers here";
+  if (Date.now() - ev.t > 3*3600e3) return "numbers not found yet";
+  return "getting the numbers…";
+}
+/* the strip in Markets: after a release today, its numbers; click for the full card */
+function econStripHtml(){
+  const now = Date.now(), today = etNow().date, out = E.econEvents(now - 14*3600e3, now).filter(ev => ev.d === today);
+  if (!out.length) return "";
+  const nx = E.nextMacro(now, 1).list[0]; if (nx && !nx.past && nx.t - now < 45*60e3) return "";   // the next release is close: its countdown wins
+  const ev = out[out.length - 1], rows = econRows(ev), line = E.econLine(rows, 2), K = E.ECON[ev.k], more = out.length > 1 ? ` <em class="muted">+${out.length - 1} more</em>` : "";
+  return `<div class="macro out" data-act="econ" role="button" tabindex="0" title="Click for the full numbers: actual, forecast and prior. Results from ${esc(K.src)}${ffCal.list.length ? ", forecasts from the ForexFactory calendar" : ""}.">${ECON_ICON}<span><b>${esc(ev.name)}</b> ${line ? esc(line) : `<span class="muted">out at ${esc(timeStr(ev.t))} · ${esc(econWaitText(ev))}</span>`}${more}</span><a class="ec-src" href="${esc(E.econLink(ev.k, ev.d))}" target="_blank" rel="noopener" title="Open the official release">${esc(K.src)} ↗</a><svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" style="${settings.econOpen ? "" : "transform:rotate(-90deg)"}"><path d="M4 6l4 4 4-4"/></svg></div>`;
+}
+function econCardHtml(ev){
+  const K = E.ECON[ev.k], R = econ[ev.id] || {}, rows = econRows(ev), any = rows.some(x => x.a != null), anyF = rows.some(x => x.f != null);
+  const vs = x => x.vs ? `<i class="ec-vs ${x.vs === "in line" ? "eq" : x.vs}" title="${esc(x.vs === "in line" ? "Matched the forecast" : (x.vs === "above" ? "Higher" : "Lower") + " than the forecast by " + E.econFmt(x.unit === "k" ? "k" : x.unit === "rate" ? "lvl" : x.unit === "lvl" ? "lvl" : "chg", Math.abs(x.dlt)).replace(/^[+−]/, ""))}">${x.vs === "above" ? "▲ above" : x.vs === "below" ? "▼ below" : "= in line"}</i>` : "";
+  return `<div class="ec-card">
+    <div class="ec-h"><b>${esc(ev.name)}</b><span class="muted">${ev.ref ? esc(ev.ref) + " · " : ""}${esc(new Date(ev.t).toLocaleDateString("en-US", {weekday:"short", month:"short", day:"numeric", timeZone:tzName()}))} ${esc(timeStr(ev.t))}</span><a href="${esc(E.econLink(ev.k, ev.d))}" target="_blank" rel="noopener" class="rbtn" title="Open the official release in your browser">Official release ↗</a></div>
+    ${any ? `<table class="ec-t num"><thead><tr><th></th><th>Actual</th><th>Forecast</th><th>Prior</th><th></th></tr></thead><tbody>${rows.filter(x => x.a != null || x.f != null).map(x => `<tr class="${x.main ? "main" : ""}"><td>${esc(x.label)}</td><td><b>${esc(x.as)}</b>${x.move != null ? ` <small>${x.move ? (x.move < 0 ? "cut " : "hike ") + Math.abs(x.move) + " bp" : "no change"}</small>` : ""}</td><td>${esc(x.fs || "—")}</td><td>${esc(x.ps || "—")}</td><td>${vs(x)}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="note" style="margin:4px 0">${ev.t > Date.now() ? "Not out yet." : R.gave ? "MW couldn't read the numbers. The official release has them." : "Released " + esc(timeStr(ev.t)) + ": " + esc(econWaitText(ev))}${R.err ? ` <span class="muted">(${esc(R.err)})</span>` : ""}</p>`}
+    ${any ? `<p class="ec-f muted">Actual from ${esc(R.src === "FRED" ? "FRED (St. Louis Fed), the official numbers re-posted" : K.src + "'s release")}${anyF ? " · forecast = economists' consensus from the ForexFactory calendar" : ffCal.err ? " · forecasts didn't load (" + esc(ffCal.err) + ")" : " · no forecast found for this release"}${econSt.needApp ? " · update the desktop app to 1.4 for forecasts and the backup source" : ""}. ▲/▼ only says higher or lower than expected, not good or bad.</p>` : ""}
+  </div>`;
+}
+function econPanelHtml(){
+  if (!settings.econOpen) return "";
+  const now = Date.now(), evs = E.econEvents(now - 8*864e5, now).sort((a, b) => b.t - a.t).slice(0, 6);
+  const nx = E.econEvents(now, now + 40*864e5)[0];
+  return `<div class="ec-panel">${evs.map(econCardHtml).join("") || `<p class="note">No releases in the last week.</p>`}${nx ? `<p class="note" style="margin:6px 2px 0">Next: <b>${esc(nx.name)}</b> ${esc(macroWhen(nx.t))} · in ${esc(fmtLeft(nx.t - now))}</p>` : ""}</div>`;
+}
+/* pop-ups: when the numbers arrive (fresh releases only), and an optional heads-up before */
+/* E (or the command): open the economic results card in Markets */
+function econJump(){
+  settings.econOpen = true; settings.compact = false; settings.collapsed = Object.assign({}, settings.collapsed, {markets:false}); saveSettings(); renderAll(); econTick();
+  const el = document.querySelector("#mk-body .ec-panel") || $("mk-body"); if (el) el.scrollIntoView({behavior:"smooth", block:"start"});
+}
+function econNotify(ev, R){
+  const now = Date.now(); if (now - ev.t > 3*3600e3) return;
+  const line = E.econLine(econRows(ev), 3);
+  if (!ntOk("econ", ev.k)) { ntLogAdd("econ", ev.name + " out", line, true); return; }
+  showToast(ev.name + " out · " + (R.src || "official"), line || "Numbers are out", "econ:" + ev.id, false, "econ");
+  toast(ev.name + ": " + (econShort(ev.k, ev.d) || "out"));
+  if (soundOk("econ")) beep(2);
+}
+function econHeadsUp(now){
+  const m = +nt("econPre", 0); if (!m) return;
+  const seen = store.get("econPre", {});
+  E.econEvents(now, now + m*60e3).forEach(ev => {
+    if (seen[ev.id]) return; seen[ev.id] = now;
+    if (!ntOk("econ", ev.k)) return;
+    showToast(ev.name + " in " + Math.max(1, Math.round((ev.t - now) / 60e3)) + " min", ev.name + (ev.ref ? " (" + ev.ref + ")" : "") + " comes out at " + timeStr(ev.t) + " " + tzAbbr(ev.t) + ".", "econpre:" + ev.id, false, "econ");
+    if (soundOk("econ")) beep(1);
+  });
+  Object.keys(seen).forEach(k => { if (now - seen[k] > 3*864e5) delete seen[k]; }); store.set("econPre", seen);
+}
+
+/* ---------- notification preferences (6.5): Settings → Notifications ----------
+   settings.nt: pricePop, gap (min between price pop-ups), vol (low/med/high), newsGap, newsMute ("AAA, BBB"),
+   econ, econKinds {kind:false}, econPre (min), econBeep, qOn, qFrom, qTo ("HH:MM" in MW's time zone), qAll (quiet hours cover price alerts too) */
+const NT_DEF = {pricePop:true, gap:5, vol:"med", newsGap:5, newsMute:"", econ:true, econKinds:{}, econPre:0, econBeep:true, qOn:false, qFrom:"12:00", qTo:"13:00", qAll:false};
+const nt = (k, d) => { const o = settings.nt || {}; return o[k] != null ? o[k] : d != null ? d : NT_DEF[k]; };
+function ntSet(k, v){ settings.nt = Object.assign({}, settings.nt, {[k]:v}); saveSettings(); }
+/* quiet hours: a daily window in MW's time zone (it can run past midnight) */
+function quietNow(kind){
+  if (!nt("qOn") || (kind === "price" && !nt("qAll"))) return false;
+  const p = new Intl.DateTimeFormat("en-GB", {hour:"2-digit", minute:"2-digit", hour12:false, timeZone:tzName()}).format(new Date()).replace(/^24/, "00");
+  const a = String(nt("qFrom")), b = String(nt("qTo"));
+  return a === b ? false : a < b ? p >= a && p < b : p >= a || p < b;
+}
+/* may this kind of event pop up now? news and economic pop-ups keep MR K's rule: 4:00 AM ET to the close on trading days */
+function ntOk(kind, sub){
+  if (pausedNow() || quietNow(kind)) return false;
+  if (kind === "econ") return nt("econ") && (nt("econKinds") || {})[sub] !== false && E.newsPingOk(Date.now(), mstat, clockOpts());
+  if (kind === "price") return nt("pricePop");
+  return true;
+}
+function soundOk(kind){
+  if (settings.sound !== "on" || quietNow(kind)) return false;
+  if (kind === "econ") return nt("econBeep") !== false;
+  if (kind === "news") return settings.newsBeep !== false;
+  return true;
+}
+const ntGapMs = () => Math.max(0, +nt("gap")) * 60e3;
+const ntVol = () => ({low:0.07, med:0.22, high:0.5})[nt("vol")] || 0.22;
+const ntMuted = sym => String(nt("newsMute") || "").toUpperCase().split(/[\s,;]+/).filter(Boolean).includes(String(sym || "").toUpperCase());
+/* every pop-up MW showed (or held back), newest first: Settings → Notifications → Recent */
+function ntLogAdd(kind, title, body, held){
+  const L = store.get("ntLog", []); L.unshift({t:Date.now(), kind, title:String(title).slice(0, 120), body:String(body || "").slice(0, 240), held:!!held});
+  store.set("ntLog", L.slice(0, 40));
+}
+
 const narrow = () => document.body.clientWidth < 360;
 const fmtHero = n => n == null || !isFinite(n) ? "—" : Math.abs(n) >= 1e6 ? (n<0?"−":"") + "$" + (Math.abs(n)/1e6).toFixed(2) + "M" : narrow() && Math.abs(n) >= 1e5 ? (n<0?"−":"") + "$" + (Math.abs(n)/1e3).toFixed(1) + "K" : fmt$(n, 0);
 
@@ -1416,7 +1589,7 @@ function tapeAdd(src, what, data){
    Left behind on purpose: the recording switch and what only this screen remembers (the open tile, the last tab). */
 const LIVE_SETTINGS = ["key","tdKey","alpKey","alpSec","fast","refresh","overnight","ntfy","ntfyFull","hcUrl","sound","allOff","pauseUntil","snooze",
   "theme","cvd","compact","layout","board","hideSec","collapsed","grpCollapsed","secHide","erHide","heatOrder","splash","map",
-  "period","sort","bench","tz","newsTab","newsAll","liveF","newsPing","newsBeep","wireOff","secUa","trOn","chRange","chOv","fundEst","showZeroCash","sentryDsn"];
+  "period","sort","bench","tz","newsTab","newsAll","liveF","newsPing","newsBeep","nt","econOpen","wireOff","secUa","trOn","chRange","chOv","fundEst","showZeroCash","sentryDsn"];
 function liveSetup(){
   if (!BETA) return null;
   const c = liveStore.get("cfg"), s = liveStore.get("settings");
@@ -1835,7 +2008,7 @@ function renderMarkets(){
   const anyPeriod = per==="1D" || sec.some(m => pctFor(m.sym, per) != null);
   $("mk-body").innerHTML = `
     ${rg ? `<div class="regime num" title="${esc(rg.label + ": " + (rg.why.join(", ") || "no strong signal either way") + "\n\n" + RG_TIP)}"><span class="muted" style="font-size:10.5px">${esc((w => w ? w[0].toUpperCase() + w.slice(1) : "No strong signal")(rg.why.join(", ")))}</span>${rg.chips.map(([n,v,minor,inv])=>`<span class="xa ${minor?"mk-up":""}" title="${esc(XA_TIPS[n]||"")}">${esc(n)} <b class="${cls(inv ? -v : v)}">${fmtPct(v,1)}</b></span>`).join("")}</div>` : ""}
-    ${macroHtml()}
+    ${econStripHtml() || macroHtml()}${econPanelHtml()}
     <div class="seg perseg" id="perSeg">${PERIODS.map(p=>`<button data-per="${p.k}" class="${per===p.k?"on":""}" title="Show the change over ${p.label === "1D" ? "today" : p.label === "YTD" ? "this year so far" : "the last " + p.label}">${p.label}</button>`).join("")}</div>
     <div class="idx num">${[...idx, ...oth, ...my].map(m=>{ const q = quotes[m.sym], c = chgFor(m.sym, per); return `<button class="c ${settings.focus===m.sym?"focus":""}" data-tile="${m.sym}" data-fx="${m.sym}" title="${esc(m.name === m.sym ? m.sym : m.name + " (" + m.sym + ")")}\n${esc(multi(m.sym))}\nClick for more."><span>${esc(m.name)}${erChip(m.sym)}</span><b class="${cls(c.pct)}">${fmtPct(c.pct, dec)}</b>${c.usd != null ? `<u class="${cls(c.pct)}">${fmtSh$(c.usd, q && q.c)}</u>` : ""}<em>${q?fmtPx(lastPx(m.sym)):"—"}</em>${(()=>{ const x = extFor(m.sym); return x ? `<i class="${cls(x.pct)}" title="${x.ph === "pre" ? "Pre-market" : "After hours"} ${fmtPx(x.p)} on IEX: ${fmtSh$(x.p - x.base, x.p)} a share against the close">${x.ph === "pre" ? "Pre" : "AH"} ${fmtPct(x.pct,1)}</i>` : ""; })()}</button>`; }).join("")}</div>
     ${fIdx ? mkFocusHtml() : ""}
@@ -2111,6 +2284,7 @@ function renderStatus(){
     ${kv("Live wire", WIRE_SRC.filter(x => wireOn(x.k) && wireAvail(x)).map(x => esc(x.b) + ": " + esc(wireHealth(x).t)).join(" · ") || (NATIVE ? "desktop app 1.3 needed" : "Alpaca/Finnhub keys needed"))}
     ${news.at ? kv("News", `${newsItems().length} headline${newsItems().length === 1 ? "" : "s"} · updated ${timeStr(news.at)}` + (news.err ? ` · ⚠ ${esc(news.err)}` : "")) : ""}
     ${settings.tdKey ? kv("Twelve Data today", budgetHtml(L, ses)) : kv("Twelve Data", "no key")}
+    ${(()=>{ const L = E.econEvents(now - 3*864e5, now).filter(ev => econShort(ev.k, ev.d)).pop(); return L ? kv("Last release", `${esc(L.name)} ${esc(econShort(L.k, L.d))} · ${esc(whenStr(L.t))}`) : ""; })()}
     ${(()=>{ const M = E.nextMacro(now, 3); return M.expired ? kv("Coming up", "Fed and inflation dates ended " + E.MACRO_VALID_TO) : M.list.length ? kv("Coming up", M.list.map(x => `${esc(x.name)} ${esc(macroWhen(x.t))}`).join("<br>")) : ""; })()}
     ${settings.hcUrl ? kv("Healthchecks", health.hc ? (health.hc.err ? "ping failed: " + esc(health.hc.err) : `pinged ${timeStr(health.hc.at)}${health.hc.fail ? " (reported a problem)" : ""}`) : "pings while the market is open") : ""}
     ${lastErr ? `<div class="err" style="margin:6px 0 0">${esc(lastErr)}</div>` : ""}`;
@@ -2428,6 +2602,7 @@ document.addEventListener("click", e=>{
   { const s = e.target.closest("[data-wsort]"); if (s){ wSort = s.dataset.wsort; renderWatch(); return; } }
   if (e.target.closest("[data-act=erpanel]")){ settings.erHide = !settings.erHide; saveSettings(); renderMarkets(); return; }
   if (e.target.closest("[data-act=sectors]")){ settings.secHide = !settings.secHide; saveSettings(); renderMarkets(); return; }
+  if (e.target.closest("[data-act=econ]") && !e.target.closest("a")){ settings.econOpen = !settings.econOpen; saveSettings(); renderMarkets(); if (settings.econOpen) econTick(); return; }
   // desktop app: open web links in the default browser
   const a = e.target.closest("a[href^='http']");
   if (a && NATIVE){ e.preventDefault(); e.stopPropagation(); (TAURI.opener ? TAURI.opener.openUrl(a.href) : nat.invoke("plugin:opener|open_url", {url:a.href})).catch(()=>{}); return; }
@@ -2499,9 +2674,11 @@ document.addEventListener("keydown", e=>{
   else if (k==="t" && NATIVE) $("bPin").click();
   else if (k==="/"){ e.preventDefault(); if (settings.collapsed.watch || settings.compact){ settings.collapsed.watch = false; if (settings.compact){ settings.compact = false; } saveSettings(); renderAll(); } setTimeout(()=>{ const i = $("wAddSym"); if (i){ i.focus(); i.scrollIntoView({block:"nearest"}); } }, 30); }
   else if (k==="n") newsJump("");
+  else if (k==="e") econJump();
   else if (k==="o" && rowK.startsWith("n:")){ const a = e.target.querySelector("[data-nwgo]"); if (a) a.click(); }
   else if (/^[1-9]$/.test(k)){ const sec = secOrder()[+k-1]; if (!sec) return; if (arranging) setArrange(false); settings.compact = false; settings.collapsed[sec] = false; saveSettings(); renderAll(); document.querySelector(`[data-sec="${sec}"]`).scrollIntoView({behavior:"smooth", block:"start"}); }
   else if (e.key===",") openSheet(settings.sheetTab || "general");
+  else if ((e.key==="Enter"||e.key===" ") && e.target.dataset && e.target.dataset.act === "econ"){ e.preventDefault(); e.target.click(); }
   else if ((e.key==="Enter"||e.key===" ") && e.target.dataset && e.target.dataset.row){ e.preventDefault(); e.target.click(); }
 });
 $("bCompact").onclick = ()=>{ settings.compact = !settings.compact; saveSettings(); renderAll(); toast(settings.compact ? "Compact view" : "Full view"); };
@@ -2534,6 +2711,7 @@ function closeSheet(){ const a = document.activeElement; if (a && $("sheet").con
   $("sheet").classList.add("hide"); draft = null; document.documentElement.dataset.theme = settings.theme; applyCvd(); }
 $("shClose").onclick = closeSheet;
 $("tabs").onclick = e=>{ const b = e.target.closest("[data-tab]"); if (b) showTab(b.dataset.tab); };
+$("shBody").addEventListener("click", e => { const o = e.target.closest("[data-open-tab]"); if (o) showTab(o.dataset.openTab); });   // "Open Settings → X" buttons
 function showTab(tab){
   curTab = tab; document.documentElement.dataset.theme = settings.theme; applyCvd();   // an unsaved theme preview ends when you leave General
   if (settings.sheetTab !== tab){ settings.sheetTab = tab; saveSettings(); }   // Settings (and ",") reopen the tab you used last
@@ -2557,10 +2735,7 @@ function showTab(tab){
       <div class="field" style="margin-top:-6px"><label style="display:flex;gap:7px;align-items:center;font-weight:400"><input type="checkbox" id="sCvd" ${settings.cvd?"checked":""}> Color-blind friendly colors: up is blue, down is orange</label></div>
       <div class="field"><label for="sTz">Time zone</label><select id="sTz">${TZ_CHOICES.map(([v, n]) => `<option value="${v}">${esc(n)}${v === "auto" ? (z => { const known = TZ_CHOICES.find(c => c[0] === z), nm = known ? known[1].replace(/ \(.*\)/, "") : z.replace(/_/g, " ").split("/").pop(), ab = tzAbbr(Date.now(), z); return " (" + esc(nm) + (ab && ab !== nm ? " · " + esc(ab) : "") + ")"; })(sysTz()) : ""}</option>`).join("")}</select>
         <p>Every time MW shows (updates, alerts, open and close) uses this zone. Market hours themselves follow New York.</p></div>
-      <div class="row2">
-        <div class="field"><label for="sSound">Alert sound</label><select id="sSound"><option value="on">On</option><option value="off">Off</option></select></div>
-        <div class="field"><label>Windows pop-ups</label>${NATIVE ? `<button class="btn" style="width:100%;cursor:default" title="Use 'Send a test alert' below to check. If nothing shows, turn on notifications for Market Widget in Windows Settings → System → Notifications.">Windows notifications</button>` : `<button class="btn" id="sNotif" style="width:100%">${"Notification" in window ? (Notification.permission==="granted"?"✓ Allowed":Notification.permission==="denied"?"Blocked by the browser":"Allow pop-ups") : "Not supported"}</button>`}</div>
-      </div>
+      <div class="field"><label>Sound, pop-ups and phone alerts</label><button class="btn" data-open-tab="notif" style="width:100%">Open Settings → Notifications</button><p>Sound and volume, Windows pop-ups, quiet hours, news and economic release pop-ups, and phone alerts all live in one place now.</p></div>
       ${NATIVE ? `<div class="field"><label>Desktop app</label><div class="rule" id="appOpts" style="margin:0">
         <div class="opts" style="margin:0">
           <span>Start with Windows</span><label class="sw"><input type="checkbox" data-shell="autostart"><span></span></label>
@@ -2569,19 +2744,16 @@ function showTab(tab){
           <span>Show / hide from anywhere: ${hotkeyName()}</span><label class="sw"><input type="checkbox" data-shell="hotkey"><span></span></label>
           <span>Opening animation when MW starts</span><label class="sw"><input type="checkbox" id="sSplash" ${settings.splash!==false?"checked":""}><span></span></label>
         </div></div><p>Closing the window (X or Esc) keeps MW running in the tray so alerts still pop up. Quit from the tray icon's menu. <span id="appVer"></span></p></div>` : ""}
-      <div class="field"><label for="sNtfy">Phone alerts (optional)</label><input id="sNtfy" type="text" value="${esc(settings.ntfy)}" placeholder="ntfy topic, e.g. mk-dips-8x2q (hard to guess)">
-        <p>Install the free ntfy app and subscribe to the same name to get alerts on your phone. ntfy.sh topics are public: anyone who guesses the name can read them, so by default the phone only gets "MW has a new alert", never tickers, prices or levels.</p>
-        <label style="display:flex;gap:7px;align-items:center;font-weight:400;margin-top:4px"><input type="checkbox" id="sNtfyFull" ${settings.ntfyFull?"checked":""}> Send the full alert text to my phone (tickers and prices)</label></div>
       <div class="field"><label for="sHc">Outside check (optional): Healthchecks.io ping URL</label><input id="sHc" type="text" value="${esc(settings.hcUrl||"")}" placeholder="https://hc-ping.com/your-check-id" spellcheck="false">
         <p>So you hear about it when MW can't watch, even if this PC is off. Free at healthchecks.io: add a check with the schedule <code>*/10 10-15 * * 1-5</code>, time zone America/New_York, grace time 20 minutes, then paste its ping URL here. While the market is open MW pings it about every 5 minutes; if the pings stop (or MW reports it can't see prices), Healthchecks emails you. Expect one email on market holidays and 1 pm early closes.</p></div>
       <div class="field"><label style="display:flex;gap:7px;align-items:center;font-weight:400"><input type="checkbox" id="sOvernight" ${settings.overnight?"checked":""}> Show Nasdaq's overnight session in the clock (from Dec 6, 2026; subject to SEC approval)</label>
         <p>Clock text only: the free price feeds carry no overnight prices, and alerts only run in regular hours.</p></div>
       ${BETA ? "" : `<div class="field"><label>Beta version</label><p>${window.__mwBetaFailed ? `<b style="color:var(--warn)">${BETA_NAME} didn't start last time, so MW opened this regular version.</b> ` : ""}${BETA_NAME} gets new features first. Each time you join, it starts with a copy of your setup and keeps its own from there, so this version stays exactly as it is. Switch back any time in the beta under Settings → General.</p><button class="btn" id="sBeta">${window.__mwBetaFailed ? "Try the beta again" : "Try the beta"}</button></div>`}
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="sSave">Save</button><button class="btn" id="sTest">Send a test alert</button><button class="btn" id="sKeys">Test my keys</button></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="sSave">Save</button><button class="btn" id="sKeys">Test my keys</button></div>
       <div id="keyRes" class="note" style="white-space:pre-line"></div>
       <p class="note">Data use: Finnhub allows 60 calls a minute with no daily cap. Twelve Data allows 800 credits a day, shared out between history, VWAP, backups, fund prices and checks so no one feature can use it all; ${tdBudget().n} used today. Alpaca allows 200 calls a minute; fast prices use 12. Click the status pill for the breakdown.</p>
       ${liveSetup() ? `<div class="callout" style="margin-top:12px"><b>Copy your setup from MW</b>MW keeps its own settings. This copies your holdings, watchlist, keys and preferences from the MW in this browser. MW itself is not changed.<div style="margin-top:8px"><button class="btn" id="sImport">Copy from MW</button></div></div>` : ""}
-      <p class="note" style="margin-top:14px">Shortcuts: Ctrl+K find a ticker or command · G chart the focused row · R refresh · C compact · A mark alerts seen · P pause alerts · H hide or show amounts · / add a ticker · N news · O open the focused headline · 1–5 jump to a section · ↑ ↓ move between rows · Alt+↑ ↓ reorder the watchlist · Delete take a ticker off the watchlist · , settings · Esc close${NATIVE?" or hide to tray · T keep on top":""}. ${esc(verLine())}.</p>`;
+      <p class="note" style="margin-top:14px">Shortcuts: Ctrl+K find a ticker or command · G chart the focused row · R refresh · C compact · A mark alerts seen · P pause alerts · H hide or show amounts · / add a ticker · N news · E economic results · O open the focused headline · 1–5 jump to a section · ↑ ↓ move between rows · Alt+↑ ↓ reorder the watchlist · Delete take a ticker off the watchlist · , settings · Esc close${NATIVE?" or hide to tray · T keep on top":""}. ${esc(verLine())}.</p>`;
     if ($("sChannel")) $("sChannel").onclick = ()=> onBeta() ? leaveBeta() : joinBetaHere();
     if ($("sBeta")) $("sBeta").onclick = ()=>{
       try{ localStorage.setItem("mw_channel", "beta"); localStorage.removeItem("mw_betaTry"); localStorage.removeItem("mw_betaOk"); }catch(e){ toast("This browser blocks storage, so the beta can't be turned on"); return; }
@@ -2589,21 +2761,20 @@ function showTab(tab){
     };
     if ($("sImport")) $("sImport").onclick = ()=>{ if (importFromLive()){ closeSheet(); renderAll(); schedule(true); } };
     $("sTheme").value = settings.theme; $("sTheme").onchange = e => { document.documentElement.dataset.theme = e.target.value; };
-    $("sCvd").onchange = e => { document.documentElement.dataset.cvd = e.target.checked ? "1" : ""; }; $("sTz").value = TZ_CHOICES.some(c => c[0] === settings.tz) ? settings.tz : "auto"; $("sRefresh").value = String(settings.refresh); $("sSound").value = settings.sound;
+    $("sCvd").onchange = e => { document.documentElement.dataset.cvd = e.target.checked ? "1" : ""; }; $("sTz").value = TZ_CHOICES.some(c => c[0] === settings.tz) ? settings.tz : "auto"; $("sRefresh").value = String(settings.refresh);
     if (NATIVE){
       const box = $("appOpts");
       nat.invoke("shell_state").then(st => { nat.state = st; box.querySelectorAll("[data-shell]").forEach(i => i.checked = !!st[i.dataset.shell]); $("appVer").textContent = "App version " + st.version + "." + (st.hotkey && !st.hotkey_ok ? " " + hotkeyName() + " is taken by another app, so the hotkey is off." : ""); }).catch(()=>{});
       box.onchange = e => { if (e.target.id === "sSplash"){ settings.splash = e.target.checked; saveSettings(); toast(e.target.checked ? "Opening animation on" : "Opening animation off"); return; }
         const k = e.target.dataset.shell; if (!k) return; nat.invoke("shell_set", {key:k, value:e.target.checked}).then(syncNative).catch(err => { toast(String(err)); e.target.checked = !e.target.checked; }); };
     }
-    if ($("sNotif")) $("sNotif").onclick = async ()=>{ try{ const r = await Notification.requestPermission(); toast(r==="granted"?"Pop-ups allowed":"Pop-ups not allowed"); showTab("general"); }catch(e){} };
     $("sSave").onclick = ()=>{
       const tdChanged = $("sTd").value.trim() !== settings.tdKey;
       const hc = $("sHc").value.trim();
       const ak = $("sAlpK").value.trim(), as = $("sAlpS").value.trim();
       if (!!ak !== !!as){ $("keyRes").textContent = "Alpaca needs both the API key ID and the secret key. Not saved."; return; }
       if (hc && !/^https:\/\/hc-ping\.com\/[A-Za-z0-9_\-\/]+$/.test(hc)){ $("keyRes").textContent = "The Healthchecks URL should look like https://hc-ping.com/… (copy it from your check's page). Not saved."; return; }
-      Object.assign(settings, {key:$("sKey").value.trim(), tdKey:$("sTd").value.trim(), theme:$("sTheme").value, refresh:+$("sRefresh").value, sound:$("sSound").value, tz:$("sTz").value, ntfy:$("sNtfy").value.trim(), ntfyFull:$("sNtfyFull").checked, hcUrl:hc, overnight:$("sOvernight").checked, alpKey:ak, alpSec:as, fast:$("sFast").checked, cvd:$("sCvd").checked});
+      Object.assign(settings, {key:$("sKey").value.trim(), tdKey:$("sTd").value.trim(), theme:$("sTheme").value, refresh:+$("sRefresh").value, tz:$("sTz").value, hcUrl:hc, overnight:$("sOvernight").checked, alpKey:ak, alpSec:as, fast:$("sFast").checked, cvd:$("sCvd").checked});
       applyCvd(); Object.assign(alpSt, {pauseUntil:0, fail:0, err:""}); fastSchedule(); if (alpOn()) setTimeout(fastTick, 1500);
       saveSettings(); document.documentElement.dataset.theme = settings.theme; toast("Saved"); safe("redraw", renderAll);
       try{ if ("Notification" in window && Notification.permission==="default") Notification.requestPermission(); }catch(e){}
@@ -2626,8 +2797,6 @@ function showTab(tab){
       else lines.push(ak || as ? "Alpaca: needs both the API key ID and the secret key" : "Alpaca: no keys entered (fast prices are off)");
       out.textContent = lines.join("\n");
     };
-    $("sTest").onclick = ()=>{ settings.ntfy = $("sNtfy").value.trim(); settings.ntfyFull = $("sNtfyFull").checked; notify([{kind:"test", msg:"Test alert: this is what a dip alert looks like"}]);
-      const hc = $("sHc").value.trim(); if (/^https:\/\/hc-ping\.com\//.test(hc)) fetchT(hc, {mode:"no-cors", cache:"no-store", referrerPolicy:"no-referrer"}, 10000).then(()=>toast("Test ping sent to Healthchecks")).catch(e => toast("Healthchecks ping failed: " + e.message)); };
   }
   else if (tab==="holdings"){
     const accts = [...new Set(["Roth","Taxable", ...draft.holdings.map(h=>h.acct).filter(Boolean)])];
@@ -2782,9 +2951,7 @@ function showTab(tab){
   else if (tab==="news"){
     const row = x => { const h = wireHealth(x); return `<label class="ws-row"><input type="checkbox" data-wsrc="${x.k}" ${wireOn(x.k) ? "checked" : ""}><span class="nw-b b-${x.kind}">${esc(x.b)}</span><span class="ws-n">${esc(x.n)}<small class="ws-${h.c}">${esc(h.t)}</small></span><span class="muted ws-e">${x.k === "secco" ? "1 ticker / " + x.every + " s" : "every " + (x.every < 60 ? x.every + " s" : x.every / 60 + " min")}</span></label>`; };
     B.innerHTML = `<p class="muted" style="margin-top:0;font-size:12px">The News section's <b>Live</b> tab is one tape of everything below, newest first, the same story merged into one line. ${NATIVE ? (wireNative === false ? "This desktop app is older than 1.3, so the press wires and SEC are off until you update it." : "This desktop app reads the press wires and SEC itself, straight from the source.") : "Press wires and SEC filings need the MW desktop app: browsers can't read those sites."}</p>
-      <div class="field"><label for="nwPing">Pop-up for breaking news about</label><select id="nwPing"><option value="mine" ${settings.newsPing === "mine" ? "selected" : ""}>Holdings and watchlist</option><option value="hold" ${settings.newsPing === "hold" ? "selected" : ""}>Holdings only</option><option value="off" ${settings.newsPing === "off" ? "selected" : ""}>Off</option></select>
-        <label style="display:flex;gap:7px;align-items:center;font-weight:400;margin-top:6px"><input type="checkbox" id="nwBeep" ${settings.newsBeep !== false ? "checked" : ""}> Soft beep with it (when sound is on)</label>
-        <p>A press release, filing or headline tagged with one of your tickers, less than 15 minutes old: one Windows pop-up per ticker per 5 minutes. Snoozed tickers and paused alerts stay quiet.</p></div>
+      <div class="field"><label>Pop-ups</label><button class="btn" data-open-tab="notif">News pop-ups and beeps: Settings → Notifications</button></div>
       <div class="field"><label style="display:flex;gap:7px;align-items:center"><input type="checkbox" id="nwTr" ${trOn() ? "checked" : ""}> Show every headline in English</label>
         <p>Headlines and summaries in other languages are translated, with the original one click away (a small "DE→EN" tag marks them). ${"Translator" in self ? "This window has the on-device translator, so most of it never leaves this PC; " : ""}Otherwise MW uses Google Translate's free web translator: only the headline text is sent, never your tickers. ${trSt.ok ? trSt.ok + " lines translated this session" + (trSt.via ? " (" + esc(trSt.via) + ")" : "") + "." : ""}${trSt.err ? " ⚠ " + esc(trSt.err) : ""}</p></div>
       <div class="field"><label>Sources</label><div class="ws-list">${WIRE_SRC.map(row).join("")}</div>
@@ -2796,9 +2963,74 @@ function showTab(tab){
       const k = e.target.dataset.wsrc;
       if (k){ settings.wireOff = Object.assign({}, settings.wireOff); if (e.target.checked) delete settings.wireOff[k]; else settings.wireOff[k] = 1; saveSettings(); if (wireSt[k]) wireSt[k].next = 0; wireTick(); safe("news", renderNews); return; }
       if (e.target.id === "nwTr"){ settings.trOn = e.target.checked; saveSettings(); if (trOn()) trScan(); safe("news", renderNews); return; }
-      if (e.target.id === "nwPing"){ settings.newsPing = e.target.value; saveSettings(); return; }
-      if (e.target.id === "nwBeep"){ settings.newsBeep = e.target.checked; saveSettings(); return; }
       if (e.target.id === "nwSec"){ settings.secUa = e.target.value.trim().slice(0, 80); saveSettings(); ["sec", "secco", "secpr"].forEach(x => { if (wireSt[x]) wireSt[x].next = 0; }); toast("Saved"); return; }
+    };
+  }
+  else if (tab==="notif"){
+    const sel = (id, opts, cur) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+    const chk = (id, on, label, tip) => `<label class="nt-ck"${tip ? ` title="${esc(tip)}"` : ""}><input type="checkbox" id="${id}" ${on ? "checked" : ""}> ${label}</label>`;
+    const kinds = nt("econKinds") || {}, now = Date.now();
+    const sn = Object.keys(settings.snooze || {}).filter(k => settings.snooze[k] > now);
+    const log = store.get("ntLog", []);
+    const KB = {price:"PRICE", news:"NEWS", econ:"ECON", test:"TEST"};
+    B.innerHTML = `<p class="muted" style="margin-top:0;font-size:12px">Everything that can make a sound or pop up, in one place. The window itself (banner, alert log, news list) always updates; these settings only decide what interrupts you.${pausedNow() ? ` <b style="color:var(--warn)">All alerts are paused until ${esc(whenStr(settings.pauseUntil))}.</b> <button class="rbtn" id="nResume">Resume now</button>` : ""}</p>
+      <div class="nt-sec"><h5>Sound</h5>
+        <div class="row2"><div class="field"><label for="sSound">Sound</label>${sel("sSound", [["on", "On"], ["off", "Off (silent)"]], settings.sound)}</div>
+        <div class="field"><label for="nVol">Volume</label>${sel("nVol", [["low", "Low"], ["med", "Medium"], ["high", "High"]], nt("vol"))}</div></div>
+        <button class="btn" id="nPlay">Play the alert sound</button></div>
+      <div class="nt-sec"><h5>Price alerts</h5>
+        ${chk("nPricePop", nt("pricePop"), (NATIVE ? "Windows" : "Browser") + " pop-up for price, red-day and drop alerts")}
+        <div class="field" style="margin-top:8px"><label for="nGap">At most one pop-up and sound every</label>${sel("nGap", [[1, "1 minute"], [2, "2 minutes"], [5, "5 minutes"], [10, "10 minutes"], [15, "15 minutes"]], nt("gap"))}<p>Alerts in between ride along on the next pop-up as "+N more". A price alert you set yourself always gets through right away. Heads-ups ("getting close to a price alert") stay in the window only.</p></div>
+        <div class="field"><label>Pop-up permission</label>${NATIVE ? `<p style="margin:0">Uses Windows notifications. If nothing shows on a test, turn on notifications for Market Widget in Windows Settings → System → Notifications.</p>` : `<button class="btn" id="sNotif">${"Notification" in window ? (Notification.permission==="granted" ? "✓ Allowed" : Notification.permission==="denied" ? "Blocked by the browser" : "Allow pop-ups") : "Not supported"}</button>`}</div>
+        <button class="btn" id="sTest">Send a test alert</button></div>
+      <div class="nt-sec"><h5>News</h5>
+        <div class="row2"><div class="field"><label for="nwPing">Pop-up for breaking news about</label>${sel("nwPing", [["mine", "Holdings and watchlist"], ["hold", "Holdings only"], ["off", "Off"]], settings.newsPing)}</div>
+        <div class="field"><label for="nNewsGap">One pop-up per ticker every</label>${sel("nNewsGap", [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]], nt("newsGap"))}</div></div>
+        ${chk("nwBeep", settings.newsBeep !== false, "Soft beep with it")}
+        <div class="field" style="margin-top:8px"><label for="nMute">Never pop up news for these tickers</label><input id="nMute" value="${esc(nt("newsMute"))}" placeholder="e.g. ABC, XYZ" spellcheck="false" autocomplete="off"><p>Their news still shows in the News section. Separate tickers with commas.</p></div></div>
+      <div class="nt-sec"><h5>Economic releases</h5>
+        ${chk("nEcon", nt("econ"), "Pop-up when the numbers are out (actual vs forecast)")}
+        <div class="nt-kinds">${E.ECON_KEYS.map(k => `<label class="nt-ck"><input type="checkbox" data-ek="${k}" ${kinds[k] !== false ? "checked" : ""}> ${esc(E.ECON[k].name)}</label>`).join("")}</div>
+        <div class="field" style="margin-top:8px"><label for="nPre">Heads-up before a release</label>${sel("nPre", [[0, "Off"], [5, "5 minutes before"], [15, "15 minutes before"], [30, "30 minutes before"]], nt("econPre"))}</div>
+        ${chk("nEconBeep", nt("econBeep") !== false, "Beep with economic pop-ups")}
+        <p class="note" style="margin-top:2px">Results come from the official release (BLS, the Fed, BEA) or FRED, read by the desktop app; forecasts from the free ForexFactory calendar. Click the calendar strip in Markets for the full numbers.</p></div>
+      <div class="nt-sec"><h5>Quiet hours</h5>
+        ${chk("nQOn", nt("qOn"), "Quiet every day from")} <span class="nt-q"><input type="time" id="nQFrom" value="${esc(nt("qFrom"))}"> to <input type="time" id="nQTo" value="${esc(nt("qTo"))}"> <span class="muted">${esc(tzAbbr())}</span></span>
+        ${chk("nQAll", nt("qAll"), "Price alerts too (otherwise only news and economic pop-ups go quiet)")}
+        <p class="note" style="margin-top:4px">${quietNow("news") ? "<b>Quiet right now.</b> " : ""}Quiet means no pop-up and no sound; the window still shows everything. Separate from this, news and economic pop-ups only come in pre-market and regular hours on trading days (4:00 AM ET to the close), never after hours, overnight, weekends or holidays.</p></div>
+      <div class="nt-sec"><h5>Muted tickers</h5>${sn.length ? `<div class="nt-mute">${sn.map(k => `<span class="nt-chip">${esc(k)} <small class="muted">until ${esc(whenStr(settings.snooze[k]))}</small><button class="rbtn" data-unsnz="${esc(k)}" title="Unmute ${esc(k)}">✕</button></span>`).join("")}</div>` : `<p class="note" style="margin:0">None. Snooze or mute a ticker from its alert banner; per-ticker alert rules are in Settings → Watchlist.</p>`}</div>
+      <div class="nt-sec"><h5>Phone</h5>
+        <div class="field"><label for="sNtfy">Phone alerts (optional)</label><input id="sNtfy" type="text" value="${esc(settings.ntfy)}" placeholder="ntfy topic, e.g. mk-dips-8x2q (hard to guess)" spellcheck="false" autocomplete="off">
+        <p>Install the free ntfy app and subscribe to the same name to get price alerts on your phone. ntfy.sh topics are public: anyone who guesses the name can read them, so by default the phone only gets "${esc(APP_NAME)} has a new alert", never tickers, prices or levels.</p>
+        ${chk("sNtfyFull", settings.ntfyFull, "Send the full alert text to my phone (tickers and prices)")}</div></div>
+      <div class="nt-sec"><h5>Recent pop-ups</h5>${log.length ? `<div class="nt-log">${log.slice(0, 15).map(l => `<div class="${l.held ? "held" : ""}" title="${esc(l.body)}"><time>${esc(whenStr(l.t))}</time><i class="nt-k ${esc(l.kind)}">${esc(KB[l.kind] || l.kind.toUpperCase())}</i><span><b>${esc(l.title)}</b> ${esc(l.body.split("\n")[0])}${l.held ? ` <em class="muted">(kept quiet)</em>` : ""}</span></div>`).join("")}</div>` : `<p class="note" style="margin:0">No pop-ups yet.</p>`}</div>`;
+    const save = (msg) => { saveSettings(); if (msg) toast(msg); };
+    B.onchange = e => {
+      const t = e.target, id = t.id;
+      if (t.dataset.ek){ const o = Object.assign({}, nt("econKinds")); if (t.checked) delete o[t.dataset.ek]; else o[t.dataset.ek] = false; ntSet("econKinds", o); toast(E.ECON[t.dataset.ek].name + (t.checked ? " pop-ups on" : " pop-ups off")); return; }
+      if (id === "sSound"){ settings.sound = t.value; save(t.value === "on" ? "Sound on" : "Sound off"); return; }
+      if (id === "nVol"){ ntSet("vol", t.value); beep(1); return; }
+      if (id === "nPricePop"){ ntSet("pricePop", t.checked); toast(t.checked ? "Price alert pop-ups on" : "Price alert pop-ups off: they still show in the window"); return; }
+      if (id === "nGap"){ ntSet("gap", +t.value); toast("Saved"); return; }
+      if (id === "nwPing"){ settings.newsPing = t.value; save("Saved"); return; }
+      if (id === "nNewsGap"){ ntSet("newsGap", +t.value); toast("Saved"); return; }
+      if (id === "nwBeep"){ settings.newsBeep = t.checked; save("Saved"); return; }
+      if (id === "nMute"){ ntSet("newsMute", t.value.toUpperCase().split(/[\s,;]+/).filter(x => /^[A-Z0-9.\-]{1,10}$/.test(x)).join(", ")); t.value = nt("newsMute"); toast("Saved"); return; }
+      if (id === "nEcon"){ ntSet("econ", t.checked); toast(t.checked ? "Economic release pop-ups on" : "Economic release pop-ups off"); return; }
+      if (id === "nPre"){ ntSet("econPre", +t.value); toast("Saved"); return; }
+      if (id === "nEconBeep"){ ntSet("econBeep", t.checked); toast("Saved"); return; }
+      if (id === "nQOn" || id === "nQAll"){ ntSet(id === "nQOn" ? "qOn" : "qAll", t.checked); showTab("notif"); return; }
+      if (id === "nQFrom" || id === "nQTo"){ if (/^\d{2}:\d{2}$/.test(t.value)) ntSet(id === "nQFrom" ? "qFrom" : "qTo", t.value); showTab("notif"); return; }
+      if (id === "sNtfy" || id === "sNtfyFull"){ settings.ntfy = $("sNtfy").value.trim(); settings.ntfyFull = $("sNtfyFull").checked; save("Saved"); return; }
+    };
+    B.onclick = async e => {
+      const u = e.target.closest("[data-unsnz]"); if (u){ delete settings.snooze[u.dataset.unsnz]; save(u.dataset.unsnz + " unmuted"); renderAll(); showTab("notif"); return; }
+      const id = e.target.id;
+      if (id === "nPlay"){ const was = settings.sound; settings.sound = "on"; beep(3); settings.sound = was; return; }
+      if (id === "nResume"){ togglePause(); showTab("notif"); return; }
+      if (id === "sNotif"){ try{ const r = await Notification.requestPermission(); toast(r === "granted" ? "Pop-ups allowed" : "Pop-ups not allowed"); showTab("notif"); }catch(err){} return; }
+      if (id === "sTest"){ settings.ntfy = $("sNtfy").value.trim(); settings.ntfyFull = $("sNtfyFull").checked; notify([{kind:"test", msg:"Test alert: this is what a dip alert looks like"}]); setTimeout(() => { if (curTab === "notif") showTab("notif"); }, 400);
+        const hc = settings.hcUrl || ""; if (/^https:\/\/hc-ping\.com\//.test(hc)) fetchT(hc, {mode:"no-cors", cache:"no-store", referrerPolicy:"no-referrer"}, 10000).then(()=>toast("Test ping sent to Healthchecks")).catch(err => toast("Healthchecks ping failed: " + err.message)); return; }
     };
   }
   else if (tab==="layout"){
@@ -2978,6 +3210,7 @@ function palCmds(){
     {n:settings.hideAmt ? "Show amounts" : "Hide amounts (total, values, shares, cost, cash)", k:"H", run:toggleHide},
     {n:"Refresh sectors", run:()=>refreshMany(MARKETS.sectors.filter(m => !cfg.hiddenMk.includes(m.sym)).map(m => m.sym), "Sectors")},
     {n:"News: show every headline", k:"N", run:()=>{ settings.newsAll = true; newsJump(""); }},
+    {n:"Economic results: jobs, CPI, Fed and more (actual vs forecast)", k:"E", run:()=>econJump()},
     {n:"News: check for new headlines", run:()=>{ loadHeadlines(true).then(()=> toast(news.err ? "Some headlines didn't load: " + news.err : "Headlines updated")); }},
     {n:"Copy market brief", run:()=>copyBrief(false)},
     {n:"Market map: about 200 funds at a glance", k:"M", run:()=>openMap()},
@@ -3267,14 +3500,15 @@ async function wirePoll(s){
 function wirePing(added){
   if (settings.newsPing === "off" || pausedNow()) return;
   const own = new Set(cfg.holdings.map(h => (h.sym||"").toUpperCase())), mine = settings.newsPing === "hold" ? own : wireMine(), now = Date.now();
-  const hits = added.filter(n => now - n.t < 15*60e3 && n.syms.some(x => mine.has(x) && !snoozed(x)));
+  const hits = added.filter(n => now - n.t < 15*60e3 && n.syms.some(x => mine.has(x) && !snoozed(x) && !ntMuted(x)));
   if (!hits.length) return;
   hits.forEach(n => n.hot = 1);
-  const fresh = hits.filter(n => { const x = n.syms.find(y => mine.has(y)); if (WIRE_PINGED[x] && now - WIRE_PINGED[x] < 5*60e3) return false; WIRE_PINGED[x] = now; return true; });
+  if (!E.newsPingOk(now, mstat, clockOpts()) || quietNow("news")) return;   // outside 4 am to the close ET (or quiet hours): highlight in the list, no pop-up or beep
+  const fresh = hits.filter(n => { const x = n.syms.find(y => mine.has(y)); if (WIRE_PINGED[x] && now - WIRE_PINGED[x] < Math.max(1, +nt("newsGap")) * 60e3) return false; WIRE_PINGED[x] = now; return true; });
   if (!fresh.length) return;
   const n = fresh[0], x = n.syms.find(y => mine.has(y));
-  showToast(`${x} news · ${WSRC[n.w] ? WSRC[n.w].b : n.src}`, trH(n) + (fresh.length > 1 ? `\n+${fresh.length - 1} more in MW` : ""), "wire:" + n.id, false);
-  if (settings.sound === "on" && settings.newsBeep !== false) beep(1);
+  showToast(`${x} news · ${WSRC[n.w] ? WSRC[n.w].b : n.src}`, trH(n) + (fresh.length > 1 ? `\n+${fresh.length - 1} more in MW` : ""), "wire:" + n.id, false, "news");
+  if (soundOk("news")) beep(1);
   mwLog("info", `breaking news ping: ${x} (${n.w})`);
 }
 function wireTick(){
@@ -3812,7 +4046,8 @@ renderVersion(); setTimeout(()=>checkUpdates(), 4000); setInterval(()=>checkUpda
 // every 30 s: keep the status light and "x min ago" honest, and re-check that MW can still see prices
 // (this catches refreshes that stopped altogether, not just ones that came back empty)
 setInterval(()=>{ safe("frame", renderFrame); safe("health", watchHealth); updateTray(); }, 30e3);
-setInterval(()=>{ try{ renderPill(); }catch(e){} }, 10e3);   // keeps the countdown to the minute
+setInterval(()=>{ try{ renderPill(); }catch(e){} }, 10e3);
+setInterval(()=> safe("econ", econTick), 15e3); setTimeout(()=> safe("econ", econTick), 4000);   // economic release results (6.5)   // keeps the countdown to the minute
 addEventListener("resize", ()=>{ clearTimeout(applyLayout._r); applyLayout._r = setTimeout(()=>{ safe("layout", applyLayout); safe("news bar", nwFit); safe("strip", stripFit); safe("account headers", grpFit); }, 150); });
 addEventListener("resize", ()=>{ clearTimeout(renderPill._r); renderPill._r = setTimeout(()=>{ try{ renderPill(); }catch(e){} }, 120); });
 

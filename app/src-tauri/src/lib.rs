@@ -555,6 +555,8 @@ const FEED_HOSTS: &[&str] = &[
     "www.newswire.ca", "www.newswire.com",
     "www.sec.gov", "efts.sec.gov",
     "www.federalreserve.gov", "www.bls.gov", "home.treasury.gov", "www.bea.gov",
+    // 1.4.0: economic release results (FRED keyless CSV, the Census Bureau) and the free ForexFactory forecast calendar
+    "fred.stlouisfed.org", "www.census.gov", "nfs.faireconomy.media",
 ];
 const FEED_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
