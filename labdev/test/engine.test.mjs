@@ -183,6 +183,12 @@ test("near-level heads-up", () => {
   assert.equal(E.evaluate(w, baseCtx(Q({c:141.5}), {levels}), {}).alerts[0].kind, "near");
   assert.equal(E.evaluate(w, baseCtx(Q({c:145}), {levels}), {}).alerts.length, 0);
 });
+test("near-level distance is the fall still needed, as a share of today's price", () => {
+  const levels = [{L:90, name:"$90"}];
+  const a = E.evaluate({sym:"ABC", near:35}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near");
+  assert.equal(a.length, 1); assert.match(a[0].msg, /\(31\.8%\) above your \$90 price alert/);
+  assert.equal(E.evaluate({sym:"ABC", near:30}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near").length, 0);
+});
 test("fast drop fires once, re-arms after a half bounce", () => {
   const w = {sym:"ABC", fastDrop:2, fastMins:15}, t0 = at("2026-11-05", "11:00");
   const ticks = [[t0 - 14*60e3, 100], [t0 - 10*60e3, 100.2], [t0 - 5*60e3, 99.5]];
@@ -242,11 +248,20 @@ test("bundle: further legs down need twice the last leg, at most 3", () => {
   r = E.bundle([it(97)], r.fired, t0 + 16*60e3, {});
   assert.equal(r.fresh.length, 0, "the second leg needs 4%");
 });
-test("bundle: pause, snooze and all-off suppress everything", () => {
+test("bundle: pause and all-off suppress everything; snooze keeps price alerts", () => {
   const t0 = at("2026-11-05", "11:00"), w = {sym:"ABC"}, items = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-L95", kind:"level", sym:"ABC", msg:"x"}]}];
   assert.equal(E.bundle(items, {}, t0, {paused:true}).fresh.length, 0);
   assert.equal(E.bundle(items, {}, t0, {allOff:true}).fresh.length, 0);
-  assert.equal(E.bundle(items, {}, t0, {snoozed:s => s === "ABC"}).fresh.length, 0);
+  const sz = E.bundle(items, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(sz.fresh.length, 1, "a muted ticker's own price alert still rings"); assert.equal(sz.fresh[0].kind, "level");
+  const red = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-red", kind:"red", sym:"ABC", msg:"r"}]}];
+  const rs = E.bundle(red, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(rs.fresh.length, 0, "dip alerts stay muted"); assert.equal(rs.fired.ids["ABC-red"], undefined, "a muted dip alert isn't used up");
+  const both = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-red", kind:"red", sym:"ABC", msg:"r"}, {id:"ABC-L95", kind:"level", sym:"ABC", msg:"x"}]}];
+  const bs = E.bundle(both, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(bs.fresh.length, 1); assert.doesNotMatch(bs.fresh[0].msg, /also/, "the muted dip rule doesn't ride along");
+  const legs = E.bundle([{w:{sym:"ABC", fastDrop:2}, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[]}], {lastBy:{ABC:{t:t0 - 16*60e3, px:100, legs:0}}}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(legs.fresh.length, 0, "no further-leg alert while muted");
 });
 
 /* ---------------- tone ---------------- */
@@ -377,7 +392,28 @@ test("phone alerts carry no tickers or prices unless you ask for them", () => {
   const body = E.ntfyBody(list, false);
   assert.doesNotMatch(body, /ABC|\$|\d{2,}/);
   assert.match(E.ntfyBody(list, true), /ABC/);
-  assert.equal(E.ntfyBody(list, false, "MW Lab"), "MW Lab has a new alert. Open MW Lab for details.");
+  assert.equal(E.ntfyBody(list, false, "MW Lab"), "MW Lab: 1 dip alert");
+});
+test("phone alerts say how many price and dip alerts, nothing more", () => {
+  const list = [{sym:"ABC", kind:"level", msg:"ABC reached your $140 price alert"}, {sym:"ABC", kind:"red", msg:"ABC is down 4.1% today"}, {sym:"XYZ", kind:"red", msg:"XYZ is down 3.2% today"}];
+  const body = E.ntfyBody(list, false);
+  assert.equal(body, "MW: 1 price alert, 2 dip alerts");
+  assert.doesNotMatch(body, /ABC|XYZ|\$|\d{2,}/);
+  assert.equal(E.ntfyBody([{kind:"level"}, {kind:"level"}], false), "MW: 2 price alerts");
+  assert.equal(E.ntfyBody([{kind:"test", msg:"t"}], false, "MW Lab"), "MW Lab: 1 test alert");
+});
+test("news tiers: routine filings and conference lines don't pop up", () => {
+  assert.equal(E.newsTier({form:"4", h:"CCC filed 4: insider trade"}), "routine");
+  assert.equal(E.newsTier({form:"10-Q", h:"AAA filed 10-Q"}), "routine");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:"Item 7.01 Regulation FD Disclosure; Item 9.01 Financial Statements and Exhibits"}), "routine");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:"Item 2.02 Results of Operations; Item 9.01 Exhibits"}), "major");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:""}), "major", "an 8-K with no items is major");
+  assert.equal(E.newsTier({h:"Alpha Test Inc. to present at a test conference"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test declares quarterly cash dividend"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test to report third quarter results on November 5"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test cuts guidance"}), "major");
+  assert.equal(E.newsTier({form:"SC 13D", h:"AAA filed SC 13D: activist stake"}), "major");
+  assert.equal(E.newsTier(null), "major");
 });
 test("the engine file holds no personal data", async () => {
   const fs = await import("node:fs");
