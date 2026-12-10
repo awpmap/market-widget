@@ -7,7 +7,7 @@
 (function (root) {
 "use strict";
 const E = {};
-E.VERSION = "6.6.0";
+E.VERSION = "6.6.1";
 
 /* ====================================================================================
    1. Calendar (NYSE). Source: NYSE Group release of 2025-12-23, "2026, 2027 and 2028 Holiday
@@ -273,8 +273,9 @@ E.evaluate = function (w, ctx, state) {
   const out = [];
   if (!ctx.alertOk || w.on === false) return {alerts:[], state:next};
   const sym = ctx.sym, q = ctx.q, px = q.c, $ = E.fmtPx, er = ctx.er;
-  // every message says the move in dollars a share as well as in percent (the page does the same)
-  const shd = px > 0 && px < 1 ? 4 : 2, sh = v => E.fmt$(Math.abs(v), shd) + " a share";
+  // every message leads with the ticker and price, then the move in percent with its dollars in brackets:
+  // "AAA $95.00, down 5.0% ($5.00) today" (6.6.1: "$5.00 a share below" read like a price)
+  const shd = px > 0 && px < 1 ? 4 : 2, sh = v => E.fmt$(Math.abs(v), shd);
   const chg = q.pc > 0 ? px - q.pc : (q.d != null && isFinite(q.d) ? +q.d : null);
   const erTxt = er && er.days <= 7 ? ` · earnings ${er.days === 0 ? "today" : er.days === 1 ? "tomorrow" : er.label.slice(3)}` : "";
   const lag = ctx.benchDp != null && q.dp != null ? q.dp - ctx.benchDp : null;
@@ -289,15 +290,15 @@ E.evaluate = function (w, ctx, state) {
     if (!fs.armed) { fs.low = Math.min(fs.low == null ? px : fs.low, px); if (px >= fs.low * (1 + w.fastDrop/200)) fs.armed = true; }
     // needs the window to be (mostly) covered by ticks: the oldest recent tick within the first half
     if (fs.armed && top && recent[0][0] <= since + mins*30e3 && px <= top * (1 - w.fastDrop/100)) { fs.armed = false; fs.low = px; fs.n++; fs.top = top; }
-    if (!fs.armed && fs.low === px && fs.n) dip.push({id:`${sym}-fast-${fs.n}`, kind:"fast", sym, msg:(t => `${sym} dropped ${sh(t - px)} (${((1 - px/t)*100).toFixed(1)}%) in the last ${mins} min (from ${$(t)} to ${$(px)})`)(fs.top || top || px)});
+    if (!fs.armed && fs.low === px && fs.n) dip.push({id:`${sym}-fast-${fs.n}`, kind:"fast", sym, msg:(t => `${sym} ${$(px)}, down ${((1 - px/t)*100).toFixed(1)}% (${sh(t - px)}) in the last ${mins} min, from ${$(t)}`)(fs.top || top || px)});
   }
-  if (on(w, "redOn", "dayDrop") && w.dayDrop && q.dp != null && q.dp <= -w.dayDrop) dip.push({id:`${sym}-red`, kind:"red", sym, msg:`${sym} is down ${chg != null && chg < 0 ? `${sh(chg)} (${Math.abs(q.dp).toFixed(1)}%)` : Math.abs(q.dp).toFixed(1) + "%"} today at ${$(px)}${erTxt}`});
-  if (on(w, "sigOn", "sigDrop") && w.sigDrop && ctx.vol && q.dp != null && q.dp / ctx.vol <= -w.sigDrop) dip.push({id:`${sym}-sig`, kind:"sig", sym, msg:`${sym} is down ${Math.abs(q.dp/ctx.vol).toFixed(1)}σ today (${chg != null && chg < 0 ? "−" + sh(chg) + ", " : ""}${E.fmtPct(q.dp,1)}; a normal day is ±${ctx.vol.toFixed(1)}%)${erTxt}`});
-  if (on(w, "hiOn", "hiDrop") && w.hiDrop && q.h && px <= q.h * (1 - w.hiDrop/100)) dip.push({id:`${sym}-hd`, kind:"hd", sym, msg:`${sym} is ${sh(q.h - px)} (${((1 - px/q.h)*100).toFixed(1)}%) below today's high of ${$(q.h)}, now ${$(px)}${erTxt}`});
+  if (on(w, "redOn", "dayDrop") && w.dayDrop && q.dp != null && q.dp <= -w.dayDrop) dip.push({id:`${sym}-red`, kind:"red", sym, msg:`${sym} ${$(px)}, down ${Math.abs(q.dp).toFixed(1)}%${chg != null && chg < 0 ? ` (${sh(chg)})` : ""} today${erTxt}`});
+  if (on(w, "sigOn", "sigDrop") && w.sigDrop && ctx.vol && q.dp != null && q.dp / ctx.vol <= -w.sigDrop) dip.push({id:`${sym}-sig`, kind:"sig", sym, msg:`${sym} ${$(px)}, down ${Math.abs(q.dp).toFixed(1)}%${chg != null && chg < 0 ? ` (${sh(chg)})` : ""} today, ${Math.abs(q.dp/ctx.vol).toFixed(1)}× a normal day (±${ctx.vol.toFixed(1)}%)${erTxt}`});
+  if (on(w, "hiOn", "hiDrop") && w.hiDrop && q.h && px <= q.h * (1 - w.hiDrop/100)) dip.push({id:`${sym}-hd`, kind:"hd", sym, msg:`${sym} ${$(px)}, down ${((1 - px/q.h)*100).toFixed(1)}% (${sh(q.h - px)}) from today's high of ${$(q.h)}${erTxt}`});
   if (lagOk) dip.forEach(a => { a.msg += lagTxt; out.push(a); });
   if (ctx.hi52 && w.offHigh && w.offOn !== false) {
     const off = (1 - px/ctx.hi52)*100, inZone = off >= w.offHigh;
-    if (inZone && next.off === false) out.push({id:`${sym}-off`, kind:"off", sym, msg:`${sym} just fell ${off.toFixed(1)}% (${sh(ctx.hi52 - px)}) below its 52-week high of ${$(ctx.hi52)}, now ${$(px)}${erTxt}`});
+    if (inZone && next.off === false) out.push({id:`${sym}-off`, kind:"off", sym, msg:`${sym} ${$(px)}, now ${off.toFixed(1)}% (${sh(ctx.hi52 - px)}) below its 52-week high of ${$(ctx.hi52)}${erTxt}`});
     next.off = inZone;
   }
   // VWAP reclaim (opt-in in the lab)
@@ -309,9 +310,9 @@ E.evaluate = function (w, ctx, state) {
   }
   if (w.levelsOn !== false && ctx.levels && ctx.levels.length) {
     const lv = ctx.levels.map(x => x.L), hit = ctx.levels.filter(x => px <= x.L);
-    if (hit.length) { const deep = hit[hit.length - 1]; out.push({id:`${sym}-L${deep.L}${deep.tag || ""}`, also:hit.map(x => `${sym}-L${x.L}${x.tag || ""}`), kind:"level", sym, level:deep.L, msg:`${sym} reached your ${deep.name} price alert (now ${$(px)}${chg != null && chg < 0 ? `, down ${sh(chg)} today` : ""})${hit.length > 1 ? ` · through ${hit.length} alerts` : ""}${erTxt}`}); }
+    if (hit.length) { const deep = hit[hit.length - 1]; out.push({id:`${sym}-L${deep.L}${deep.tag || ""}`, also:hit.map(x => `${sym}-L${x.L}${x.tag || ""}`), kind:"level", sym, level:deep.L, msg:`${sym} ${$(px)}, reached your ${deep.name} price alert${chg != null && chg < 0 && q.dp != null ? ` · down ${Math.abs(q.dp).toFixed(1)}% (${sh(chg)}) today` : ""}${hit.length > 1 ? ` · through ${hit.length} alerts` : ""}${erTxt}`}); }
     const nx = ctx.levels.find(x => x.L < px);
-    if (nx && on(w, "nearOn", "near") && w.near && (1 - nx.L/px)*100 <= w.near) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} is ${sh(px - nx.L)} (${((1 - nx.L/px)*100).toFixed(1)}%) above your ${nx.name} price alert`});   // the fall still needed, as a share of today's price
+    if (nx && on(w, "nearOn", "near") && w.near && (1 - nx.L/px)*100 <= w.near) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} ${$(px)}, ${((1 - nx.L/px)*100).toFixed(1)}% (${sh(px - nx.L)}) above your ${nx.name} price alert`});   // the fall still needed, as a share of today's price
     void lv;
   }
   return {alerts:out, state:next};

@@ -165,12 +165,12 @@ test("zero has no sign: a figure that rounds to zero is neither up nor down", ()
 test("alert messages give the move in dollars for one share, then in percent", () => {
   const w = {sym:"ABC", dayDrop:3, hiDrop:4};
   const msg = (q, kind, extra) => E.evaluate(w, baseCtx(Q(q), extra), {}).alerts.find(a => a.kind === kind).msg;
-  assert.equal(msg({c:95, pc:100, dp:-5, h:100}, "red"), "ABC is down $5.00 a share (5.0%) today at $95.00");
-  assert.equal(msg({c:95, pc:100, dp:-5, h:100}, "hd"), "ABC is $5.00 a share (5.0%) below today's high of $100.00, now $95.00");
-  assert.equal(msg({c:0.4659, pc:0.4821, dp:(0.4659 / 0.4821 - 1) * 100, h:0.4821}, "red"), "ABC is down $0.0162 a share (3.4%) today at $0.4659", "under $1 the price and the move keep four decimals");
-  assert.equal(msg({c:0.44, pc:0.4821, dp:-8.7}, "level", {levels:[{L:0.45, name:"$0.45"}]}), "ABC reached your $0.45 price alert (now $0.4400, down $0.0421 a share today)");
-  assert.equal(msg({c:95, pc:0, d:-5, dp:-5, h:100}, "red"), "ABC is down $5.00 a share (5.0%) today at $95.00", "no previous close: the feed's own change is used");
-  assert.equal(msg({c:95, pc:0, d:null, dp:-5, h:100}, "red"), "ABC is down 5.0% today at $95.00", "no dollars to show: percent only, never a made-up figure");
+  assert.equal(msg({c:95, pc:100, dp:-5, h:100}, "red"), "ABC $95.00, down 5.0% ($5.00) today");
+  assert.equal(msg({c:95, pc:100, dp:-5, h:100}, "hd"), "ABC $95.00, down 5.0% ($5.00) from today's high of $100.00");
+  assert.equal(msg({c:0.4659, pc:0.4821, dp:(0.4659 / 0.4821 - 1) * 100, h:0.4821}, "red"), "ABC $0.4659, down 3.4% ($0.0162) today", "under $1 the price and the move keep four decimals");
+  assert.equal(msg({c:0.44, pc:0.4821, dp:-8.7}, "level", {levels:[{L:0.45, name:"$0.45"}]}), "ABC $0.4400, reached your $0.45 price alert · down 8.7% ($0.0421) today");
+  assert.equal(msg({c:95, pc:0, d:-5, dp:-5, h:100}, "red"), "ABC $95.00, down 5.0% ($5.00) today", "no previous close: the feed's own change is used");
+  assert.equal(msg({c:95, pc:0, d:null, dp:-5, h:100}, "red"), "ABC $95.00, down 5.0% today", "no dollars to show: percent only, never a made-up figure");
 });
 test("buy levels: one alert names the deepest level reached", () => {
   const w = {sym:"ABC"}, levels = [{L:150, name:"$150"}, {L:140, name:"$140"}, {L:130, name:"$130"}];
@@ -186,7 +186,7 @@ test("near-level heads-up", () => {
 test("near-level distance is the fall still needed, as a share of today's price", () => {
   const levels = [{L:90, name:"$90"}];
   const a = E.evaluate({sym:"ABC", near:35}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near");
-  assert.equal(a.length, 1); assert.match(a[0].msg, /\(31\.8%\) above your \$90 price alert/);
+  assert.equal(a.length, 1); assert.match(a[0].msg, /, 31\.8% \(\$42\.00\) above your \$90 price alert/);
   assert.equal(E.evaluate({sym:"ABC", near:30}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near").length, 0);
 });
 test("fast drop fires once, re-arms after a half bounce", () => {

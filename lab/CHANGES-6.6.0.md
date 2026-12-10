@@ -1,3 +1,13 @@
+## 6.6.1: alerts read price first
+
+Every dip and price alert (pop-ups, Today's alerts, the alert banner) now leads with the ticker and price, then
+the move in percent with its dollars in brackets, so the dollar figure no longer reads like a price:
+- before: "AAA is $4.10 a share (4.1%) below today's high of $100.00, now $95.90"
+- after: "AAA $95.90, down 4.1% ($4.10) from today's high of $100.00"
+
+The same pattern for red day ("down 5.0% ($5.00) today"), unusual drop ("… today, 2.3× a normal day (±2.0%)"),
+fast drop, 52-week high, price alert reached and heads-up.
+
 # MW 6.6.0: fewer false alarms, quicker recovery, and a detail pass
 
 Chosen by a 10-member review panel (day trading, long-term investing, data accuracy, speed, accessibility, visual
