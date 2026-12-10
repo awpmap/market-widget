@@ -17,7 +17,9 @@
 :root{
   --bg:#0e1116; --surface:#151922; --surface-2:#1b202b; --line:#252b37; --line-2:#2f3746;
   --fg:#e9ecf1; --fg-2:#b7bfcc; --muted:#808a9b;
-  --up:#22c55e; --down:#f04f4f; --warn:#f5b43c; --accent:#5b9dff; --accent-fg:#0b1220;
+  --up:#22c55e; --down:#ff6b6b; --warn:#f5b43c; --accent:#5b9dff; --accent-fg:#0b1220;
+  --b-wire:#7fb2ff; --b-filing:#e0a64a; --b-macro:#c58cff; --b-intl:#3fc7b0;   /* News source badges */
+  --heat-span:32;   /* how far a sector tile's colour can go past its 18% base: kept low in dark so the text stays readable */
   --shadow:0 8px 30px rgba(0,0,0,.35);
   --r:12px; --r-sm:8px;
   --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Roboto,sans-serif;
@@ -28,7 +30,9 @@
 :root[data-theme="light"]{
   --bg:#f4f6f9; --surface:#ffffff; --surface-2:#f0f3f7; --line:#e3e7ee; --line-2:#d5dbe5;
   --fg:#131722; --fg-2:#3c4555; --muted:#667085;
-  --up:#0f9d58; --down:#d93025; --warn:#b26a00; --accent:#1a5fd6; --accent-fg:#fff;
+  --up:#0b7a43; --down:#d93025; --warn:#8a5200; --accent:#1a5fd6; --accent-fg:#fff;
+  --b-wire:#1a5fd6; --b-filing:#8a5200; --b-macro:#6c2bd9; --b-intl:#0b7a68;
+  --heat-span:62;
   --shadow:0 8px 30px rgba(20,30,50,.12);
   color-scheme: light;
 }
@@ -36,15 +40,17 @@
   :root[data-theme="auto"]{
     --bg:#f4f6f9; --surface:#ffffff; --surface-2:#f0f3f7; --line:#e3e7ee; --line-2:#d5dbe5;
     --fg:#131722; --fg-2:#3c4555; --muted:#667085;
-    --up:#0f9d58; --down:#d93025; --warn:#b26a00; --accent:#1a5fd6; --accent-fg:#fff;
+    --up:#0b7a43; --down:#d93025; --warn:#8a5200; --accent:#1a5fd6; --accent-fg:#fff;
+    --b-wire:#1a5fd6; --b-filing:#8a5200; --b-macro:#6c2bd9; --b-intl:#0b7a68;
+    --heat-span:62;
     --shadow:0 8px 30px rgba(20,30,50,.12);
     color-scheme: light;
   }
 }
 /* color-blind friendly up/down (Settings → General): blue and orange instead of green and red */
 :root[data-cvd="1"]{ --up:#4da3ff; --down:#ff8c1a; }
-:root[data-cvd="1"][data-theme="light"]{ --up:#0b62c4; --down:#c55400; }
-@media (prefers-color-scheme: light){ :root[data-cvd="1"][data-theme="auto"]{ --up:#0b62c4; --down:#c55400; } }
+:root[data-cvd="1"][data-theme="light"]{ --up:#0b62c4; --down:#b04a00; }
+@media (prefers-color-scheme: light){ :root[data-cvd="1"][data-theme="auto"]{ --up:#0b62c4; --down:#b04a00; } }
 
 /* ============ base ============ */
 *{box-sizing:border-box}
@@ -63,6 +69,7 @@ select option{background:var(--surface);color:var(--fg)}
 /* number boxes without the tiny Windows spinner arrows */
 input[type=number]{-moz-appearance:textfield}
 input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:transparent}
 .num{font-variant-numeric:tabular-nums}
 .up{color:var(--up)} .down{color:var(--down)} .muted{color:var(--muted)}
@@ -98,7 +105,7 @@ i.xt{font-style:normal;font-size:9.5px;font-weight:650;letter-spacing:.3px;color
 body.wco .menu{top:calc(env(titlebar-area-height,40px) + 4px);right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) + 6px)}
 .menu button[hidden]{display:none}
 .menu button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:7px;font-size:12.5px;color:var(--fg);text-align:left}
-.menu button:hover,.menu button:focus-visible{background:var(--surface-2);outline:none}
+.menu button:hover,.menu button:focus-visible{background:var(--surface-2)}
 .menu svg{width:15px;height:15px;color:var(--fg-2);flex:none}
 .menu span{flex:1}
 .menu kbd{font:10.5px var(--mono);color:var(--muted);background:var(--surface-2);border-radius:4px;padding:1px 5px}
@@ -253,7 +260,7 @@ body.native #titlebar{gap:4px}
 @container (max-width:430px){ body.native .appname{display:none} }
 @container (max-width:380px){ body.native #bPin{display:none} }
 @container (max-width:200px){ .appname{display:none} }
-.tb-btn .badge{position:absolute;top:2px;right:2px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--down);color:#fff;font-size:9.5px;line-height:14px;font-weight:700}
+.tb-btn .badge{position:absolute;top:2px;right:2px;min-width:14px;height:14px;padding:0 3px;border-radius:7px;background:var(--down);color:var(--accent-fg);font-size:9.5px;line-height:14px;font-weight:700}
 .tb-btn.spin svg{animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 
@@ -364,7 +371,7 @@ body.compact #log-sec, body.compact footer{display:none}
 .idx .c em{font-style:normal;font-size:11px;color:var(--fg-2)}
 .heat{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:5px}
 .tile{border-radius:8px;padding:8px 8px 7px;min-height:66px;display:flex;flex-direction:column;justify-content:space-between;color:var(--fg);position:relative;overflow:hidden}
-.tile{border:0;text-align:left;font:inherit;cursor:pointer;outline:none}
+.tile{border:0;text-align:left;font:inherit;cursor:pointer}
 .tile.focus,.idx .c.focus{box-shadow:inset 0 0 0 2px var(--fg)}
 .idx .c{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
 .perseg{display:flex;width:100%;margin-bottom:8px}
@@ -373,7 +380,7 @@ body.compact #log-sec, body.compact footer{display:none}
 .rbtn:hover{background:var(--surface-2)}
 .tile .n{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .p{font:700 15px var(--font-d)}
-.tile .t{font-size:9.5px;opacity:.7;font-weight:600}
+.tile .t{font-size:9.5px;opacity:1;color:var(--fg-2);font-weight:600}
 .tile .b{display:block}
 /* 6.0: dollars for one share under the percent (tiles and index cells), and a details bar for the tile you clicked */
 .tile .d{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font:600 10.5px/1.35 var(--font);white-space:nowrap}
@@ -443,7 +450,7 @@ body.compact #log-sec, body.compact footer{display:none}
 .log div{font-size:11.5px;padding:5px 0;border-top:1px dashed var(--line);display:flex;gap:8px}
 .log div:first-child{border-top:0}
 .log time{color:var(--muted);flex:none;width:58px}
-#banner{display:none;margin-bottom:10px;background:var(--down);color:#fff;border-radius:var(--r);padding:10px 12px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
+#banner{display:none;margin-bottom:10px;background:var(--down);color:var(--accent-fg);border-radius:var(--r);padding:10px 12px;font-weight:600;cursor:pointer;box-shadow:var(--shadow)}
 #banner.show{display:block;animation:pulse 1s ease-in-out 3}
 #banner small{display:block;font-weight:400;opacity:.85;margin-top:2px}
 @keyframes pulse{50%{opacity:.6}}
@@ -687,22 +694,17 @@ body.compact #nw-sec .sec-h{padding-top:8px;padding-bottom:8px}
 .nw-clk{flex:none;width:34px;font:600 10.5px var(--font);font-variant-numeric:tabular-nums;color:var(--muted);text-align:right}
 .nw.new .nw-clk{color:var(--fg)}
 .nw-b{flex:none;font:700 9px var(--font);letter-spacing:.3px;padding:1px 4px;border-radius:4px;color:var(--fg-2);background:var(--surface-2);text-transform:uppercase;min-width:26px;text-align:center}
-.nw-b.b-wire{color:#7fb2ff;background:color-mix(in srgb,#5b9dff 16%,transparent)}
-.nw-b.b-filing{color:#e0a64a;background:color-mix(in srgb,#f5b43c 16%,transparent)}
-.nw-b.b-macro{color:#c58cff;background:color-mix(in srgb,#a463ff 16%,transparent)}
-:root[data-theme="light"] .nw-b.b-wire{color:#1a5fd6}
-:root[data-theme="light"] .nw-b.b-filing{color:#8a5200}
-:root[data-theme="light"] .nw-b.b-macro{color:#6c2bd9}
+.nw-b.b-wire{color:var(--b-wire);background:color-mix(in srgb,#5b9dff 16%,transparent)}
+.nw-b.b-filing{color:var(--b-filing);background:color-mix(in srgb,#f5b43c 16%,transparent)}
+.nw-b.b-macro{color:var(--b-macro);background:color-mix(in srgb,#a463ff 16%,transparent)}
 .nw.lv .nw-m{margin:2px 0 0 40px}
 .nw.lv .nw-m:empty{display:none}
 .nw.lv .nw-x{margin-left:40px}
 .nw.hot{box-shadow:inset 3px 0 0 var(--warn)}
 .nw.hot .nw-h{color:var(--fg);font-weight:700}
-.nw-b.b-intl{color:#3fc7b0;background:color-mix(in srgb,#2bb39b 16%,transparent)}
-:root[data-theme="light"] .nw-b.b-intl{color:#0b7a68}
-.nw-tr{display:inline-block;font:700 8.5px var(--font);letter-spacing:.3px;color:#3fc7b0;border:1px solid color-mix(in srgb,#2bb39b 45%,transparent);border-radius:4px;padding:0 3px;margin-right:5px;vertical-align:1px}
+.nw-b.b-intl{color:var(--b-intl);background:color-mix(in srgb,#2bb39b 16%,transparent)}
+.nw-tr{display:inline-block;font:700 8.5px var(--font);letter-spacing:.3px;color:var(--b-intl);border:1px solid color-mix(in srgb,#2bb39b 45%,transparent);border-radius:4px;padding:0 3px;margin-right:5px;vertical-align:1px}
 .nw-tr.wait{color:var(--muted);border-color:var(--line)}
-:root[data-theme="light"] .nw-tr{color:#0b7a68}
 .nw-x p.nw-orig{font-size:11px;color:var(--muted);margin-bottom:6px;-webkit-line-clamp:3}
 .nw-lag{font-style:normal;color:var(--up);font-weight:600;margin-left:3px}
 .nw-lf{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0 4px}
@@ -752,7 +754,7 @@ body.compact #nw-sec .sec-h{padding-top:8px;padding-bottom:8px}
 .flow-bar button{height:100%;min-width:3px;padding:0;border:0;border-radius:0;cursor:pointer}
 .flow-bar .g{background:var(--up)} .flow-bar .l{background:var(--down)}
 .flow-bar button:nth-child(even){opacity:.72}
-.flow-bar button:hover,.flow-bar button:focus-visible{opacity:1;filter:brightness(1.2);outline:none}
+.flow-bar button:hover,.flow-bar button:focus-visible{opacity:1;filter:brightness(1.2)}
 .flow-l{display:flex;flex-wrap:wrap;gap:1px 10px;font-size:11px;line-height:1.5;color:var(--fg-2);margin-top:4px}
 .flow-l button{font:inherit;color:inherit;white-space:nowrap;border-radius:4px}
 .flow-l button:hover{color:var(--fg);background:var(--surface-2)}
@@ -1125,7 +1127,7 @@ table.sc tr.sub td{color:var(--muted);font-size:10.5px}
   <div class="sh-b" id="shBody"></div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <div id="tip" role="tooltip"></div>
 <div id="chart" class="hide" role="dialog" aria-label="Chart"><div class="chwin">
   <div class="ch-h"><b id="chSym"></b><span id="chPx" class="num"></span><button class="x" id="chX" aria-label="Close the chart" title="Close (Esc)">✕</button></div>

@@ -301,10 +301,10 @@ const saveSettings = ()=> store.set("settings", settings);
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt$ = (n, d=2) => (n==null||!isFinite(n)) ? "—" : (n<0?"−":"") + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmt$ = (n, d=2) => (n==null||!isFinite(n)) ? "—" : (n<0?"−":"") + "$" + nf(d).format(Math.abs(n));
 const fmtPx = E.fmtPx;   // a price: to the cent, or four decimals under $1 (so it reads like its change)
 const sgn = E.sgn;        // "+" or "−"; nothing for a figure that rounds to zero, which is neither up nor down
-const fmtS$ = (n, d=0) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmtS$ = (n, d=0) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + "$" + nf(d).format(Math.abs(n));
 const fmtPct = (n, d=2) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + Math.abs(n).toFixed(d) + "%";   // zero has no sign: "0.00%"
 const cls = n => (n==null||!isFinite(n)||n===0) ? "" : n>0 ? "up" : "down";   // exactly zero gets no color
 const cls0 = n => (n==null||!isFinite(n)||Math.abs(n) < 0.005) ? "" : n>0 ? "up" : "down";   // a dollar change of zero gets no color
@@ -340,12 +340,18 @@ const EYE_OFF = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stro
 /* ---------- time zone: market math always runs on New York time; times are SHOWN in the zone you pick ---------- */
 const ET_TZ = "America/New_York";
 const TZ_CHOICES = [["auto","This PC's time zone"],["America/New_York","Eastern (market time)"],["America/Chicago","Central"],["America/Denver","Mountain"],["America/Phoenix","Arizona"],["America/Los_Angeles","Pacific"],["America/Anchorage","Alaska"],["Pacific/Honolulu","Hawaii"],["UTC","UTC"],["Europe/London","London"]];
-const sysTz = () => { try{ return Intl.DateTimeFormat().resolvedOptions().timeZone || ET_TZ; }catch(e){ return ET_TZ; } };
-const tzName = () => { const z = settings && settings.tz; if (!z || z === "auto") return sysTz(); try{ new Intl.DateTimeFormat("en-US", {timeZone:z}); return z; }catch(e){ return sysTz(); } };
-const tzAbbr = (t = Date.now(), z = tzName()) => { try{ return new Intl.DateTimeFormat("en-US", {timeZone:z, timeZoneName:"short"}).formatToParts(new Date(t)).find(x=>x.type==="timeZoneName").value; }catch(e){ return ""; } };
-const timeStr = t => new Date(t).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit", timeZone:tzName()});
+/* formatters are costly to build, so each one is built once and reused */
+const DTF = {}; const dtf = (loc, o) => DTF[loc + JSON.stringify(o)] ||= new Intl.DateTimeFormat(loc, o);
+const NF = {}; const nf = d => NF[d] ||= new Intl.NumberFormat("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+let sysTzV = null;   // this PC's zone; looked up again whenever the window comes back
+const sysTz = () => { if (!sysTzV){ try{ sysTzV = Intl.DateTimeFormat().resolvedOptions().timeZone || ET_TZ; }catch(e){ sysTzV = ET_TZ; } } return sysTzV; };
+document.addEventListener("visibilitychange", () => { sysTzV = null; });
+const TZ_OK = {};    // is settings.tz a zone this browser knows? checked once per value
+const tzName = () => { const z = settings && settings.tz; if (!z || z === "auto") return sysTz(); if (!(z in TZ_OK)){ try{ new Intl.DateTimeFormat("en-US", {timeZone:z}); TZ_OK[z] = true; }catch(e){ TZ_OK[z] = false; } } return TZ_OK[z] ? z : sysTz(); };
+const tzAbbr = (t = Date.now(), z = tzName()) => { try{ return dtf("en-US", {timeZone:z, timeZoneName:"short"}).formatToParts(new Date(t)).find(x=>x.type==="timeZoneName").value; }catch(e){ return ""; } };
+const timeStr = t => dtf("en-US", {hour:"numeric", minute:"2-digit", timeZone:tzName()}).format(new Date(t));
 const timeTz = t => timeStr(t) + " " + tzAbbr(t);
-const dayOf = (t, z = tzName()) => new Intl.DateTimeFormat("en-CA", {timeZone:z, year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date(t));
+const dayOf = (t, z = tzName()) => dtf("en-CA", {timeZone:z, year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date(t));
 /* ---------- desktop app bridge (Tauri). In a browser all of this stays off. ---------- */
 const TAURI = window.__TAURI__ || null;
 const NATIVE = !!(TAURI && TAURI.core && TAURI.core.invoke);
@@ -354,7 +360,7 @@ const nat = {
   win: () => TAURI.window.getCurrentWindow(),
   state: null
 };
-function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"), 2200); }
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"), Math.min(6000, Math.max(2200, String(msg).length * 70))); }
 
 /* ---------- market clock (US Eastern): all of it is in engine.js and tested there ---------- */
 const etNow = () => E.etParts(Date.now());
@@ -366,15 +372,9 @@ function marketClock(now = Date.now()){ return E.marketClock(now, clockOpts()); 
 /* "every 30 s", "every 5 min" */
 const everyStr = ms => { const sec = Math.round(ms/1000); return sec < 120 ? `every ${sec} s` : `every ${Math.round(sec/60)} min`; };
 /* "2h 05m", "45m", "1d 14h" */
-function fmtLeft(ms){
-  const mins = Math.max(0, Math.ceil(ms / 60e3));
-  if (mins < 60) return mins + "m";
-  const h = Math.floor(mins / 60), mm = mins % 60;
-  if (h < 24) return h + "h " + String(mm).padStart(2, "0") + "m";
-  return Math.floor(h / 24) + "d " + (h % 24) + "h";
-}
+function fmtLeft(ms){ return ms > 0 ? E.planLeft(ms) : "0m"; }   // one style everywhere (engine.js); zero or past reads "0m"
 /* "Mon 8:30 AM" in your zone, or just the time when it's today */
-const whenStr = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dayOf(t) === dayOf(Date.now() + 864e5) ? "tomorrow " + timeStr(t) : new Date(t).toLocaleDateString("en-US", {weekday:"short", timeZone:tzName()}) + " " + timeStr(t);
+const whenStr = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dayOf(t) === dayOf(Date.now() + 864e5) ? "tomorrow " + timeStr(t) : dtf("en-US", {weekday:"short", timeZone:tzName()}).format(new Date(t)) + " " + timeStr(t);
 let mstat = store.get("mstat", null);   // Finnhub market status: {at, isOpen, holiday}
 function session(){ return E.session(Date.now(), mstat, clockOpts()); }
 /* Each refresh prices every symbol once; stretch the interval so it stays under ~45 calls a minute. */
@@ -1441,7 +1441,7 @@ function ntSet(k, v){ settings.nt = Object.assign({}, settings.nt, {[k]:v}); sav
 /* quiet hours: a daily window in MW's time zone (it can run past midnight) */
 function quietNow(kind){
   if (!nt("qOn") || (kind === "price" && !nt("qAll"))) return false;
-  const p = new Intl.DateTimeFormat("en-GB", {hour:"2-digit", minute:"2-digit", hour12:false, timeZone:tzName()}).format(new Date()).replace(/^24/, "00");
+  const p = dtf("en-GB", {hour:"2-digit", minute:"2-digit", hour12:false, timeZone:tzName()}).format(new Date()).replace(/^24/, "00");
   const a = String(nt("qFrom")), b = String(nt("qTo"));
   return a === b ? false : a < b ? p >= a && p < b : p >= a || p < b;
 }
@@ -1499,10 +1499,10 @@ function rangeBar(lo, hi, v, loLbl, hiLbl){
   const p = Math.max(0, Math.min(100, (v-lo)/(hi-lo)*100));
   return `<div class="range"><div class="bar"><i style="left:calc(${p}% - 1px)"></i></div><div class="lbl"><span>${loLbl} ${fmtPx(lo)}</span><span>${hiLbl} ${fmtPx(hi)}</span></div></div>`;
 }
-function heatColor(p, cap){
+function heatColor(p, cap, span = 62){
   if (p == null || !isFinite(p)) return "var(--surface-2)";
   p = +p.toFixed(2); if (p === 0) return "var(--surface-2)";   // 6.6: flat (0.00%) is neither up nor green
-  const a = Math.min(1, Math.abs(p)/cap), pct = Math.round(18 + a*62);
+  const a = Math.min(1, Math.abs(p)/cap), pct = Math.round(18 + a*span);
   return `color-mix(in srgb, ${p>0?"var(--up)":"var(--down)"} ${pct}%, var(--surface-2))`;
 }
 
@@ -2033,6 +2033,7 @@ function mkFocusHtml(){
 }
 function renderMarkets(){
   const per = settings.period, cap = HEAT_CAP[per] || 15, dec = per==="1D" ? 2 : 1;
+  const span = +getComputedStyle(document.documentElement).getPropertyValue("--heat-span") || 62;   // the theme's tile-colour strength
   const vis = a => a.filter(m => !cfg.hiddenMk.includes(m.sym));
   const idx = vis(MARKETS.indices), sec = vis(MARKETS.sectors), oth = vis(MARKETS.other);
   const my = cfg.myMk.map(sym => ({sym, name:sym}));
@@ -2049,7 +2050,7 @@ function renderMarkets(){
   // every tile and index cell shows the change over the chosen time frame in percent and, under it, in dollars for one share
   const tiles = arr => { let a = arr.map(m => ({...m, ...chgFor(m.sym, per)}));
     if (settings.heatOrder === "rank") a = a.sort((x,y)=>(y.pct??-1e9)-(x.pct??-1e9));
-    return a.map(m => `<button class="tile ${settings.focus===m.sym?"focus":""}" data-tile="${m.sym}" data-fx="${m.sym}" style="background:${heatColor(m.pct, cap)}" title="${esc(m.name)} (${m.sym})${quotes[m.sym] ? " " + fmtPx(quotes[m.sym].c) : ""}\n${esc(multi(m.sym))}\nClick for more.">
+    return a.map(m => `<button class="tile ${settings.focus===m.sym?"focus":""}" data-tile="${m.sym}" data-fx="${m.sym}" style="background:${heatColor(m.pct, cap, span)}" title="${esc(m.name)} (${m.sym})${quotes[m.sym] ? " " + fmtPx(quotes[m.sym].c) : ""}\n${esc(multi(m.sym))}\nClick for more.">
       <span class="n">${esc(m.name)}${erChip(m.sym)}</span><span class="b"><span class="p num">${fmtPct(m.pct, dec)}</span><span class="d num"><span class="u">${m.usd == null ? "" : fmtSh$(m.usd, quotes[m.sym] && quotes[m.sym].c)}</span><span class="t">${m.sym===m.name?"":m.sym}</span></span></span></button>`).join(""); };
   const fIdx = [...idx, ...oth, ...my].some(m => m.sym === settings.focus), fSec = !fIdx && sec.some(m => m.sym === settings.focus);
   const anyPeriod = per==="1D" || sec.some(m => pctFor(m.sym, per) != null);
@@ -2239,7 +2240,7 @@ function srcLine(q, x){
 }
 
 /* ---------- frame ---------- */
-const dateTime = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : new Date(t).toLocaleDateString("en-US", {weekday:"short", month:"numeric", day:"numeric", timeZone:tzName()}) + " " + timeStr(t);
+const dateTime = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dtf("en-US", {weekday:"short", month:"numeric", day:"numeric", timeZone:tzName()}).format(new Date(t)) + " " + timeStr(t);
 function dataState(){
   const ses = session(), ms = refreshMs(), age = lastUpdate ? Date.now() - lastUpdate : Infinity;
   if (ses.s === "unknown") return {k:"bad", why:"Market calendar expired; alerts are off"};
@@ -2253,13 +2254,15 @@ function dataState(){
   if (health.fail.length) return {k:"stale", why:`${health.fail.length} symbol(s) didn't update`};
   return {k:"ok", why:""};
 }
-/* status pill: open → time left to the close; otherwise → time to the next open */
+/* status pill: open → time left to the close; otherwise → the session's name (the radar's words) and the next open */
 function clockText(mc, now = Date.now(), short = false){
   if (mc.ph === "unknown") return short ? "Calendar?" : "Calendar expired";
   const left = mc.until - now;
   if (mc.ph === "open") return (short ? "" : "Open · ") + fmtLeft(left) + " left";
-  if (left < 24*3600e3) return (short ? "Opens " : "Opens in ") + fmtLeft(left);
-  return short ? "Opens " + new Date(mc.until).toLocaleDateString("en-US", {weekday:"short", timeZone:tzName()}) : "Opens " + whenStr(mc.until);
+  if (mc.ph === "after" && mc.extEnds) return (short ? "AH" : "After hours") + " · to " + timeStr(mc.extEnds);
+  const name = short ? ({pre:"Pre", after:"AH", overnight:"Night", pause:"Pause"}[mc.ph] || mc.label) : mc.label;
+  if (left < 24*3600e3) return name + " · " + (short ? "" : "opens in ") + fmtLeft(left);
+  return name + " · " + (short ? dtf("en-US", {weekday:"short", timeZone:tzName()}).format(mc.until) : "opens " + whenStr(mc.until));
 }
 function clockSentence(mc, now = Date.now()){
   if (mc.ph === "unknown") return "MW's market calendar ends " + E.CAL_VALID_TO + ", so it can't tell when the market is open. Alerts are off.";
@@ -2375,7 +2378,7 @@ document.addEventListener("visibilitychange", ()=>{ document.hidden ? snapLook()
 let trayLast = "";
 function updateTray(){
   if (!NATIVE) return;
-  const P = portfolioCalc(), parts = ["MW Beta · " + (m => m.ph === "unknown" ? "calendar expired" : m.ph === "open" ? "closes in " + fmtLeft(m.until - Date.now()) : "opens " + (m.until - Date.now() < 24*3600e3 ? "in " + fmtLeft(m.until - Date.now()) : whenStr(m.until)))(marketClock())];
+  const P = portfolioCalc(), parts = ["MW Beta · " + (m => m.ph === "unknown" ? "calendar expired" : clockText(m, Date.now(), true))(marketClock())];
   if (cfg.holdings.length && Object.keys(quotes).length) parts.push(hid() ? `Portfolio ${fmtPct(P.dayPct)}` : `${fmt$(P.total,0)} ${fmtPct(P.dayPct)}`);
   const b = quotes[settings.bench]; if (b) parts.push(`${settings.bench} ${chgTxt(chgOf(b), b.dp, 1, b.c)}`);
   const near = cfg.watch.map(watchInfo).filter(I => I.px && (I.hitL.length || I.dist!=null)).sort((a,b)=>(a.hitL.length?-1e9:a.dist)-(b.hitL.length?-1e9:b.dist))[0];
@@ -2716,7 +2719,7 @@ document.addEventListener("keydown", e=>{
     e.preventDefault(); const rows = [...document.querySelectorAll("[data-row]")].filter(r => r.offsetParent !== null), i = rows.indexOf(e.target);
     const to = rows[e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
     if (to){ to.focus(); to.scrollIntoView({block:"nearest"}); } return; }
-  if (rowK.startsWith("w:") && (e.key === "Delete" || e.key === "Backspace")){
+  if (rowK.startsWith("w:") && e.key === "Delete"){
     e.preventDefault(); const rows = [...document.querySelectorAll('[data-row^="w:"]')].filter(r => r.offsetParent !== null), i = rows.indexOf(e.target), nx = rows[i + 1] || rows[i - 1];
     const sym = rowK.slice(2), nk = nx && nx.dataset.row; watchRemove(sym); toast(sym + " removed · Undo is on the watchlist"); if (nk) refocus(nk); return; }
   if (k==="g" && rowK){ const s = rowK.startsWith("n:") ? ((newsItems().find(x => x.id === rowK.slice(2)) || {syms:[]}).syms[0]) : rowK.split(":")[1]; if (s) openChart(s); return; }
@@ -4170,3 +4173,4 @@ if (BETA && onBeta()) raw.set("mw_betaOk", String(Date.now()));   // tells MW th
 idbFromBeta().then(loadBarsMem);
 schedule(true);
 fastSchedule();   // fast prices run on their own timer (5 s open, 15 s pre-market and after hours)
+if (alpOn()) setTimeout(fastTick, 300);   // with Alpaca keys the first fast prices come at once, not a full timer period later

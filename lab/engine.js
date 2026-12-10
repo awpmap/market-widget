@@ -102,12 +102,13 @@ E.newsPingOk = function (now, mstat, opts) {
 /* ====================================================================================
    2. Formatting (shared by alert messages and the page)
    ==================================================================================== */
-E.fmt$ = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+const NF = {}, nf = d => NF[d] || (NF[d] = new Intl.NumberFormat("en-US", {minimumFractionDigits:d, maximumFractionDigits:d}));   // built once per precision
+E.fmt$ = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : (n < 0 ? "−" : "") + "$" + nf(d).format(Math.abs(n));
 /* a price: to the cent, or to four decimals under $1. ref: the price that decides, when n is a per-share difference */
 E.fmtPx = (n, ref) => { const p = ref == null ? n : ref; return E.fmt$(n, p > 0 && p < 1 ? 4 : 2); };
 /* the sign of a figure shown to d decimals: one that rounds to zero is neither up nor down, so it gets none */
 E.sgn = (n, d = 2) => +Math.abs(n).toFixed(d) === 0 ? "" : n > 0 ? "+" : "−";
-E.fmtS$ = (n, d = 0) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+E.fmtS$ = (n, d = 0) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + "$" + nf(d).format(Math.abs(n));
 E.fmtPct = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + Math.abs(n).toFixed(d) + "%";
 E.fmtL = L => E.fmt$(L, L < 100 ? 2 : 0);
 E.mdLabel = d => (+d.slice(5,7)) + "/" + (+d.slice(8,10));
@@ -1748,14 +1749,14 @@ E.planEvents = function (now, o) {
 E.planNextUp = function (events, now, n) {
   return events.filter(ev => ev.big >= 2 && (!ev.past || (ev.timed && now - ev.t < 90 * 60e3))).slice(0, n || 4);
 };
-/* "1 d 3 h", "2 h 05 min", "45 min" */
+/* "1d 3h", "2h 05m", "45m": the one countdown style, shared with the title bar */
 E.planLeft = function (ms) {
   if (!(ms > 0)) return "now";
   const mins = Math.ceil(ms / 60e3);
-  if (mins < 60) return mins + " min";
+  if (mins < 60) return mins + "m";
   const h = Math.floor(mins / 60);
-  if (h < 24) return h + " h " + String(mins % 60).padStart(2, "0") + " min";
-  return Math.floor(h / 24) + " d " + (h % 24) + " h";
+  if (h < 24) return h + "h " + String(mins % 60).padStart(2, "0") + "m";
+  return Math.floor(h / 24) + "d " + (h % 24) + "h";
 };
 /* "today", "tomorrow", "in 5 days" for two ET dates */
 E.planDayWord = function (d, today) {
