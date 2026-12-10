@@ -56,9 +56,11 @@ function pq(sym){
   if (a && a.c > 0 && (a.at || 0) >= b.at) return a;
   return {c:b.c, pc:b.pc, dp: b.pc > 0 ? (b.c / b.pc - 1) * 100 : b.dp, at:b.at, src:b.src || "finnhub"};
 }
-/* completed daily closes, oldest first: Alpaca's bars when we have them, else MW's own daily history */
+/* completed daily closes, oldest first: Alpaca's bars when we have them, else MW's own daily history.
+   6.6: up to the session before the one the price shown belongs to (on a weekend or before the open, the last
+   completed close is the price itself, so it isn't a base too); the coin trades every day and keeps today's rule */
 function closes(sym){
-  const today = etNow().date, a = PS.bars.c && PS.bars.c[sym];
+  const today = sym === BTC ? etNow().date : E.lastSessionDate(Date.now()), a = PS.bars.c && PS.bars.c[sym];
   if (Array.isArray(a) && a.length) return a.filter(x => x[0] < today);
   const m = typeof barsMem !== "undefined" && barsMem[sym];
   if (Array.isArray(m) && m.length) return m.filter(x => x[0] < today).slice(0, 60).reverse().map(x => [x[0], x[4]]);

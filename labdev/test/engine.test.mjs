@@ -354,6 +354,11 @@ test("breaker opens after 3 failures and backs off", () => {
   s = E.breaker(s, false, t); assert.equal(E.breakerOpen(s, t + 30e3), true); assert.equal(E.breakerOpen(s, t + 61e3), false);
   s = E.breaker(s, true, t); assert.equal(s.fails, 0);
 });
+test("breaker: failures that arrive while it is already open don't count (6.6)", () => {
+  let s = null; const t = 1e12;
+  for (let i = 0; i < 6; i++) s = E.breaker(s, false, t);
+  assert.equal(s.trips, 1, "one burst of 6 in-flight failures is one trip"); assert.equal(E.breakerOpen(s, t + 61e3), false);
+});
 test("watching state goes blind after 10 minutes of poor coverage and recovers", () => {
   const t0 = at("2026-11-05", "11:00"), ses = {s:"open"}, low = {ok:1, total:5, pct:20}, good = {ok:5, total:5, pct:100};
   let st = E.watchState(null, low, t0, ses);
@@ -427,6 +432,24 @@ test("mergeQuote: newer trade sets the price; Finnhub's prev close, open, high a
   assert.equal(fresh.c, 103); assert.equal(fresh.h, 103.2);
   const nd = E.mergeQuote(fh, al, false);
   assert.equal(nd.c, 102); assert.equal(nd.pc, 94.9, "a new day starts from the new quote");
+});
+test("sameSession: a pre-market Finnhub quote is yesterday's session, so a 9:30 trade starts a fresh day (6.6)", () => {
+  const prev = {c:95, pc:100, h:101, l:94, o:99, dp:-5, t:at("2026-12-09", "16:00") / 1000, at:at("2026-12-10", "09:00"), src:"finnhub"};
+  const inc = {c:95.2, pc:95, o:95.1, h:95.3, l:95, t:at("2026-12-10", "09:30") / 1000 + 5, src:"alpaca"};
+  const now = at("2026-12-10", "09:30") + 6e3;
+  assert.equal(E.sameSession(prev, inc, now), false);
+  const m = E.mergeQuote(prev, inc, E.sameSession(prev, inc, now));
+  assert.equal(m.pc, 95); assert.ok(m.h <= 95.3); assert.ok(m.dp > 0);
+  const r = E.evaluate({sym:"ABC", dayDrop:3, hiDrop:4}, baseCtx(m, {now}), {});
+  assert.ok(!r.alerts.some(a => a.kind === "red" || a.kind === "hd"), "no false red-day or off-high alert");
+  const fh = {c:95.4, pc:95.05, o:95.1, h:95.6, l:94.9, t:at("2026-12-10", "09:31") / 1000, src:"finnhub"};
+  m.at = now;
+  assert.equal(E.sameSession(m, fh, now + 60e3), true);
+  const m2 = E.mergeQuote(m, fh, true);
+  assert.equal(m2.pc, 95.05, "Finnhub's previous close wins"); assert.equal(m2.h, 95.6, "and its high");
+  assert.equal(E.sameSession(null, inc, now), false);
+  assert.equal(E.sameSession({c:95, at:at("2026-12-10", "09:00")}, {c:96}, now), true, "no trade times: the day it was fetched");
+  assert.equal(E.sameSession({c:95, at:at("2026-12-09", "15:00")}, {c:96}, now), false);
 });
 test("fromSnapshot: regular, pre-market and after-hours trades", () => {
   const snap = (iso, p) => ({latestTrade:{p, t:iso}, dailyBar:{t:"2026-11-05T05:00:00Z", o:100, h:105, l:99, c:104}, prevDailyBar:{t:"2026-11-04T05:00:00Z", c:98}});
@@ -634,6 +657,17 @@ test("mapRefs: 5D, months and YTD from daily closes; today never counts", () => 
   assert.ok(r.YTD[0] < "2026-01-01" && r.YTD[0] >= "2025-12-29");
   assert.ok(r["1Y"][0] <= "2025-11-20");
   assert.deepEqual(E.mapRefs([], today), {});
+});
+test("ref5: 5D counts 5 sessions back from the session shown, also on a weekend (6.6)", () => {
+  const list = []; let d = "2026-11-30"; while (d <= "2026-12-11") { if (E.isTradingDay(d)) list.push([d, 100 + list.length]); d = E.addDays(d, 1); }
+  assert.equal(list.length, 10);
+  const shuffled = list.slice().reverse();
+  assert.deepEqual(E.ref5(shuffled, "2026-12-11"), ["2026-12-04", 104], "Friday's session: Friday is the price, not a base");
+  assert.deepEqual(E.ref5(list, "2026-12-14"), ["2026-12-07", 105]);
+  assert.deepEqual(E.ref5(list, E.lastSessionDate(at("2026-12-12", "11:00"))), ["2026-12-04", 104], "Saturday counts from Friday's session");
+  assert.equal(E.ref5(list.slice(0, 4), "2026-12-11"), null);
+  const r = E.mapRefs(list, "2026-12-12");
+  assert.deepEqual(r.tail, list.slice(-8)); assert.deepEqual(E.ref5(r.tail, "2026-12-11"), ["2026-12-04", 104]);
 });
 test("mapStats: leveraged and inverse funds stay out of the average and the best/worst", () => {
   const s = E.mapStats([{pct:-2, lev:1, w:3, sym:"A"}, {pct:1, lev:1, w:1, sym:"B"}, {pct:9, lev:-3, w:5, sym:"C"}, {pct:null, lev:1, w:1, sym:"D"}]);

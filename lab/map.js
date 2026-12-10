@@ -47,6 +47,13 @@ function mapMode(){
   const m = mapCfg().mode; if (m === "day" || m === "ext") return m;
   const s = session().s; return s === "ext" && etNow().mins < 570 && alpOn() ? "ext" : "day";
 }
+/* a period's base close [date, close] for a map tile. 6.6: 5D counts 5 sessions back from the session the price shown
+   belongs to (on a weekend or before the open, the last completed one); coins trade every day and keep today's rule */
+function mapRef(it, per, q){
+  const R = MAP.refs.r[it.sym], r = R && R[per];
+  if (per === "5D" && R && R.tail && !it.crypto) return E.ref5(R.tail, (q && q.day) || E.lastSessionDate(Date.now()));
+  return r || null;
+}
 function mapVal(it){
   const per = mapCfg().per, mode = mapMode(), q = mapQuote(it.sym);
   if (!q || !(q.c > 0)) return {pct:null, q:null};
@@ -55,9 +62,9 @@ function mapVal(it){
   }
   // coins trade around the clock, so Since close shows their day (since 00:00 UTC)
   if (per === "1D" || (mode === "ext" && it.crypto)) return {pct:q.dp, usd: q.pc > 0 ? q.c - q.pc : null, px:q.c, q};
-  const r = MAP.refs.r[it.sym] && MAP.refs.r[it.sym][per];
+  const r = mapRef(it, per, q);
   let ref = r ? r[1] : null;
-  if (!(ref > 0) && !it.crypto){ const h = hist[it.sym], hr = h && h.refs && h.refs[per]; if (hr && hr.c > 0) ref = hr.c; }
+  if (!(ref > 0) && !it.crypto){ const hr = refFor(it.sym, per); if (hr && hr.c > 0) ref = hr.c; }
   if (!(ref > 0)) return {pct:null, q, noRef:true};
   return {pct:(q.c / ref - 1) * 100, usd:q.c - ref, px:q.c, q, ref, refD: r ? r[0] : null};
 }
@@ -281,7 +288,7 @@ function mapTip(it, v){
   const d1 = q.pc > 0 ? q.c - q.pc : null;
   L.push(`${fmtPx(q.c)} · ${chgTxt(d1, q.dp, 2, q.c) || "—"} ${it.crypto ? "since 00:00 UTC" : q.quiet ? "(no IEX trade yet today)" : dayWord()}`);
   if (q.ext && !it.crypto) L.push(`${q.ext.ph === "pre" ? "Pre-market" : "After hours"} ${fmtPx(q.ext.p)} · ${chgTxt(q.ext.p - q.c, q.ext.pct, 2, q.ext.p)} against the close (${timeStr(q.ext.t)})`);
-  const per = MAP_PERIODS.slice(1).map(k => { const r = MAP.refs.r[it.sym] && MAP.refs.r[it.sym][k]; return r && r[1] > 0 ? `${k} ${fmtPct((q.c / r[1] - 1) * 100, 1)}` : ""; }).filter(Boolean);
+  const per = MAP_PERIODS.slice(1).map(k => { const r = mapRef(it, k, q); return r && r[1] > 0 ? `${k} ${fmtPct((q.c / r[1] - 1) * 100, 1)}` : ""; }).filter(Boolean);
   if (per.length) L.push(per.join(" · "));
   if (q.dv > 0) L.push(`Traded on IEX ${it.crypto ? "today (UTC)" : dayWord()}: ${fmtBig$(q.dv)}${it.crypto ? "" : " (IEX is a small slice of all trading)"}`);
   L.push("Click for details");
@@ -323,7 +330,7 @@ function mapDetail(){
   const d1 = q && q.pc > 0 ? q.c - q.pc : null;
   const pers = MAP_PERIODS.map(k => { let pct = null;
     if (q && k === "1D") pct = q.dp;
-    else if (q){ const r = MAP.refs.r[sym] && MAP.refs.r[sym][k]; let ref = r ? r[1] : null; if (!(ref > 0) && !it.crypto){ const h = hist[sym], hr = h && h.refs && h.refs[k]; if (hr) ref = hr.c; } if (ref > 0) pct = (q.c / ref - 1) * 100; }
+    else if (q){ const r = mapRef(it, k, q); let ref = r ? r[1] : null; if (!(ref > 0) && !it.crypto){ const hr = refFor(sym, k); if (hr) ref = hr.c; } if (ref > 0) pct = (q.c / ref - 1) * 100; }
     return `<span><small>${k}</small><b class="${cls(pct)}">${fmtPct(pct, k === "1D" ? 2 : 1)}</b></span>`; }).join("");
   const peers = it.panel && MAP.U.find(p => p.k === it.panel).groups.find(g => g.name === it.group).items.map(x => ({x, v:mapVal(x)}))
     .sort((a, b) => (b.v.pct ?? -1e9) - (a.v.pct ?? -1e9));

@@ -191,6 +191,17 @@ await advance(4 * 60e3, 10000);
 check(await page.locator("#blind.show").count() === 0, "the banner clears when prices return");
 check(sent.ntfy.slice(before2).some(b => /watching again/.test(b)), "the recovery was announced");
 check(sent.hc > 0, "Healthchecks was pinged");
+// 6.6 (J2, J4): a Wi-Fi blip trips Finnhub's breaker once, the status says so, and the "online" event recovers at once
+finnhubDown = true; await page.evaluate(() => { fhBreaker = {fails:0, openUntil:0, trips:0}; schedule(true); });
+await advance(30000, 2000);
+const br = await page.evaluate(() => ({open:E.breakerOpen(fhBreaker, Date.now()), trips:fhBreaker.trips, h4:(renderStatus(), document.querySelector("#statusPop h4").textContent)}));
+check(br.open && br.trips === 1, `one burst of failed calls is one trip of the breaker (${br.trips})`);
+check(!/Data is live/.test(br.h4) && /Finnhub paused until/.test(br.h4), "while Finnhub is paused the status doesn't say Data is live (" + br.h4 + ")");
+finnhubDown = false; const fhQ0 = quoteCalls.AAA || 0, lu0 = await page.evaluate(() => lastUpdate);
+await page.evaluate(() => window.dispatchEvent(new Event("online")));
+await advance(15000, 1000);
+const rec = await page.evaluate(() => ({open:fhBreaker.openUntil, lu:lastUpdate, log:logBuf.some(l => /back online after \d+ s \(network back\)/.test(l))}));
+check(rec.open === 0 && rec.lu > lu0 && (quoteCalls.AAA || 0) > fhQ0 && rec.log, `back online: the pause is cleared and prices refresh within seconds (${JSON.stringify({open:rec.open, lu:rec.lu - lu0, q:(quoteCalls.AAA || 0) - fhQ0, log:rec.log})})`);
 
 // a rejected Finnhub key is shown at the top, with a way to fix it, and clears once the key works
 finnhubBadKey = true; await page.evaluate(() => { fhBreaker = {fails:0, openUntil:0, trips:0}; schedule(true); });   // the outage above left Finnhub paused; start clean
@@ -1600,6 +1611,102 @@ console.log("Game plan (6.3)");
 /* ===== PLAN HARNESS END ===== */
 
 // (spacer)
+
+/* ---------- 6.6: data correctness and reliability (made-up tickers and prices) ---------- */
+console.log("Data correctness and reliability (6.6)");
+{
+  const mkCtx = async (t0, settingsObj, cfgObj, init) => {
+    const ctx = await browser.newContext({viewport:{width:420, height:900}, timezoneId:"America/Chicago"});
+    const p = await ctx.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message)); p.on("console", m => { if (m.type() === "error" && !/Failed to load resource|sentry/i.test(m.text())) errs.push(m.text()); });
+    await p.addInitScript(([st, cf]) => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify(st)); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0")); localStorage.setItem("mwlab_cfg", JSON.stringify(cf)); }, [settingsObj, cfgObj]);
+    if (init) await p.addInitScript(init);
+    let t = t0; await p.clock.install({time:t});
+    const adv = async (ms, step = 1000) => { for (let i = 0; i < ms; i += step) { t += step; simNow = t; await p.clock.runFor(step); await p.waitForTimeout(20); } };
+    simNow = t; Object.keys(px).forEach(k => delete px[k]);
+    return {ctx, p, errs, adv};
+  };
+
+  // J3: browser storage full for the "already fired" list: the alert still fires once, not every few seconds, and MW says so
+  {
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-05T15:30:00Z"), {key:"test", refresh:60, sound:"off"},
+      {holdings:[], fixed:[], watch:[{sym:"AAA", dayDrop:3, levels:[]}]},
+      () => { const set = Storage.prototype.setItem;
+        set.call(localStorage, "mwlab_fired", JSON.stringify({day:"2026-11-05", ids:{}, log:[], unseen:0}));   // an older copy that a failed write would leave behind
+        Storage.prototype.setItem = function (k, v){ if (k === "mwlab_fired") throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, k, v); }; });
+    await p.goto(BASE); await adv(5000);
+    await p.evaluate(() => { const orig = notify; window.__nIds = []; notify = (list, T) => { window.__nIds.push(...list.map(a => a.id)); return orig(list, T); }; });
+    px.AAA = +(pcOf("AAA") * 0.95).toFixed(2); await p.evaluate(() => schedule(true));
+    await adv(20000);
+    for (let i = 0; i < 3; i++) { await p.evaluate(() => checkAlerts()); await adv(5000); }
+    const r = await p.evaluate(() => ({ids:window.__nIds, log:firedToday().log.length, full:document.getElementById("storeFull").classList.contains("show"), txt:document.getElementById("storeFull").textContent, ds:dataState().why}));
+    check(r.ids.length >= 1 && new Set(r.ids).size === r.ids.length && r.log === r.ids.length, `with storage full an alert pops up once, not again and again (${r.ids.join(", ")}; ${r.log} log line(s))`);
+    check(r.full && /Storage is full: changes aren't being saved/.test(r.txt) && r.ds === "Browser storage is full", "a lasting line says storage is full");
+    await p.evaluate(() => openSheet("diag")); await adv(300, 100);
+    check(/Storage used\s*\d+ KB/.test(await p.locator("#shBody").innerText()), "Diagnostics shows the storage used");
+    check(errs.length === 0, "no page errors with storage full" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close(); delete px.AAA;
+  }
+
+  // J4: in pre-market, fast prices that stop turn the pill amber, and an old pre-market trade shows its time
+  {
+    let alpFail = true;
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-05T13:00:00Z"), {key:"test", alpKey:"test-key-id", alpSec:"test-secret", refresh:60, sound:"off"},
+      {holdings:[], fixed:[], watch:[{sym:"AAA", dayDrop:3, levels:[]}]});
+    await p.route(/https:\/\/data\.alpaca\.markets\/.*/, route => alpFail ? route.fulfill({status:500, body:"error"}) : route.fulfill({json:{}}));
+    await p.goto(BASE); await adv(20000);
+    const pill = await p.evaluate(() => ({cls:document.getElementById("mkt").className, why:dataState().why}));
+    check(/\bstale\b/.test(pill.cls) && /Pre-market\/after-hours prices stopped/.test(pill.why), "pre-market with fast prices failing: the pill turns amber and says why (" + pill.why + ")");
+    // 4:12 New York is 3:12 on this Chicago clock
+    const tag = await p.evaluate(() => { extq.AAA = {p:quotes.AAA.c * 1.01, t:etMs(etNow().date, 252), ph:"pre"}; renderAll(); const el = document.querySelector("#wl-body .xt"); return el ? {t:el.textContent, c:el.className, tip:el.title} : null; });
+    check(tag && tag.t === "Pre 3:12" && /stale/.test(tag.c) && /Last pre-market trade 3h 48m ago on IEX/.test(tag.tip), "an old pre-market trade shows its time (" + (tag && tag.t) + ")");
+    check(errs.length === 0, "no page errors in the pre-market checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close();
+  }
+
+  // J5 and J6 on a Saturday: 5D is 5 sessions before Friday's close; a flat sector is grey and counts as flat
+  {
+    const sat = Date.parse("2026-11-07T17:00:00Z");
+    const {ctx, p, errs, adv} = await mkCtx(sat, {key:"test", tdKey:"test", refresh:60, sound:"off", period:"1D"}, {holdings:[], fixed:[], watch:[{sym:"AAA"}]});
+    px.XLK = +(pcOf("XLK") * 1.01).toFixed(2);
+    await p.goto(BASE); await adv(150000, 2000);
+    const t6 = await p.evaluate(() => { const g = s => document.querySelector(`#mk-body .tile[data-tile="${s}"]`);
+      const probe = document.createElement("div"); probe.style.background = "var(--surface-2)"; document.body.appendChild(probe); const want = getComputedStyle(probe).backgroundColor; probe.remove();
+      return {xlk:g("XLK") && g("XLK").style.background, xlu:g("XLU") && g("XLU").style.background, xluC:g("XLU") && getComputedStyle(g("XLU")).backgroundColor, want, br:(document.querySelector("#mk-body .breadth") || {}).textContent || ""}; });
+    check(/color-mix/.test(t6.xlk) && t6.xlu === "var(--surface-2)" && t6.xluC === t6.want, "a flat (0.00%) sector tile is grey, a moving one is tinted");
+    check(/^1 up · 0 down · 10 flat/.test(t6.br.trim()), "the breadth line counts flat sectors as flat (" + t6.br.trim().slice(0, 40) + ")");
+    await p.evaluate(() => { settings.period = "5D"; saveSettings(); renderAll(); });
+    const bars = dailyBars("SPY", "2026-11-07"), want5 = E.fmtPct((pcOf("SPY") / +bars[5].close - 1) * 100, 1);
+    const got5 = await p.locator('#mk-body .idx [data-tile="SPY"] b').innerText();
+    check(got5 === want5 && bars[5].datetime === "2026-10-30", `on a Saturday 5D runs from 5 sessions before Friday (SPY ${got5}, expected ${want5})`);
+    check(errs.length === 0, "no page errors on the Saturday checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close(); delete px.XLK;
+  }
+
+  // J7: GitHub slow to publish: after 3 tries MW tries again by itself; offline it never clears the offline copy
+  {
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-07T17:00:00Z"), {key:"test", refresh:60, sound:"off"}, {holdings:[], fixed:[], watch:[{sym:"AAA"}]});
+    let offline = false; const reloads = [];
+    await p.route(/\/market-widget\/lab\/version\.json.*/, route => offline ? route.abort() : route.fulfill({json:{widget:"6.9.9"}}));
+    await p.route(/\/market-widget\/lab\/.*/, route => offline ? route.abort() : route.fallback());
+    p.on("framenavigated", f => { if (f === p.mainFrame() && /[?&]v=6\.9\.9/.test(f.url())) reloads.push(f.url()); });
+    await p.goto(BASE); await adv(8000);
+    await p.evaluate(() => reloadForUpdate()); await p.waitForLoadState("load");
+    for (let i = 0; i < 3; i++) { await adv(62000, 2000); await p.waitForLoadState("load"); }
+    const n3 = reloads.length;
+    await adv(25 * 60e3, 10000); await p.waitForLoadState("load");
+    check(n3 === 3 && reloads.length >= 4, `after 3 tries and 25 minutes a 4th reload happens by itself (${n3}, then ${reloads.length})`);
+    await adv(5000);
+    await p.evaluate(async () => { await caches.open("mwlab-shell-harness"); sessionStorage.removeItem("mwlab_updTry"); });
+    const n4 = reloads.length; offline = true;
+    await p.evaluate(() => reloadForUpdate()); await adv(15000);
+    const keys = await p.evaluate(async () => await caches.keys());
+    check(keys.includes("mwlab-shell-harness") && reloads.length === n4, "offline, an update keeps the offline copy and doesn't reload");
+    check(errs.length === 0, "no page errors in the update checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close();
+  }
+}
 
 /* ---------- 6.4: headlines in English, and the world press on your stocks (made-up companies and texts) ---------- */
 console.log("Translation and world press (6.4)");

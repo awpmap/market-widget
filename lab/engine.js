@@ -593,6 +593,7 @@ E.budgetProjection = function (ledger, sessFrac) {
 E.breaker = function (st, ok, now) {
   st = Object.assign({fails:0, openUntil:0, trips:0}, st || {});
   if (ok) return {fails:0, openUntil:0, trips:0};
+  if (st.openUntil > now) return st;   // 6.6: calls already in flight when it opened don't count again
   st.fails++;
   if (st.fails >= 3) { st.trips++; st.openUntil = now + Math.min(15, 2 ** (st.trips - 1)) * 60e3; st.fails = 0; }
   return st;
@@ -726,6 +727,13 @@ E.quoteDay = function (tms) {
   if (!E.isTradingDay(d) || p.mins < 570) { d = E.addDays(d, -1); for (let i = 0; i < 10 && !E.isTradingDay(d); i++) d = E.addDays(d, -1); }
   return d;
 };
+/* 6.6: do two quotes describe the same regular session? By their trade times when both have one (a pre-market
+   Finnhub quote fetched today still describes yesterday's session); otherwise by the day the old one was fetched */
+E.sameSession = function (prev, inc, now) {
+  if (!prev || !(prev.c > 0)) return false;
+  if (prev.t > 0 && inc && inc.t > 0) return E.quoteDay(prev.t * 1000) === E.quoteDay(inc.t * 1000);
+  return !!(prev.at && E.etDateOf(prev.at) === E.etDateOf(now));
+};
 /* 4.8: is this pre-market or after-hours trade newer than the regular close in q, so it is the latest known price?
    An after-hours trade counts on the day of that close, a pre-market trade on a later day. It stays the latest
    price over the night, the weekend or a holiday, until the next session's trades replace it. Never during the
@@ -791,11 +799,6 @@ E.parseTickers = function (text) {
    ==================================================================================== */
 /* US mutual fund tickers are five letters ending in X (money-market funds end in XX) */
 E.isFundSym = s => /^[A-Z]{4}X$/.test(String(s || ""));
-/* the session a "today" change belongs to: today once the open has passed, otherwise the last trading day */
-E.lastSessionDate = function (now) {
-  const t = E.etParts(now);
-  return E.isTradingDay(t.date) && t.mins >= 570 ? t.date : E.prevTradingDay(t.date);
-};
 /* the newest date a fund price can exist for: today once the close has passed, otherwise the last trading day */
 E.navDueDate = function (now) {
   const t = E.etParts(now);
@@ -1035,6 +1038,12 @@ E.mapCryptoSnap = function (snap, now) {
   const pc = dbToday ? (pdb && pdb.c > 0 ? +pdb.c : +db.o) : db && db.c > 0 ? +db.c : null;
   return {c, pc, dp: pc > 0 ? (c / pc - 1) * 100 : null, h: dbToday ? +db.h : null, l: dbToday ? +db.l : null, o: dbToday ? +db.o : null, dv: dbToday ? (+db.v || 0) * (+db.vw || c) : 0, t: lt ? Date.parse(lt.t) : 0, day: today, ext: null, quiet: false, src: "alpaca", crypto: true};
 };
+/* 6.6: "5D" = the close 5 sessions before the session shown. list: [[date, close], ...] in any order; day: the session
+   the price shown belongs to (on a weekend or before the open that is the last completed one, so it doesn't count) */
+E.ref5 = function (list, day) {
+  const d = (list || []).filter(x => x && x[0] < day && x[1] > 0).sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
+  return d.length >= 5 ? [d[4][0], d[4][1]] : null;
+};
 /* reference closes for the longer time frames, from daily bars [[date "YYYY-MM-DD", close], ...] oldest first.
    Same rules as the Markets panel: 5D = the close 5 sessions back (today counts as one); 1M/3M/1Y = the last close
    on or before that many months ago; YTD = the last close of last year. Only completed days before `today` count. */
@@ -1046,6 +1055,7 @@ E.mapRefs = function (bars, today) {
   [["1M", 1], ["3M", 3], ["1Y", 12]].forEach(([k, m]) => { const t = back(m); if (done[0][0] <= t) { for (let i = n - 1; i >= 0; i--) if (done[i][0] <= t) { out[k] = done[i]; break; } } });
   const jan = today.slice(0, 4) + "-01-01";
   if (done[0][0] < jan) for (let i = n - 1; i >= 0; i--) if (done[i][0] < jan) { out.YTD = done[i]; break; }
+  out.tail = done.slice(-8);
   return out;
 };
 /* a panel's or the whole map's read: average of the 1x funds (leveraged and inverse funds would distort it),

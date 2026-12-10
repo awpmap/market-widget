@@ -203,6 +203,9 @@ body.compact #strip{display:grid;grid-template-columns:minmax(44px,1fr) auto aut
 #paused{display:none;margin-bottom:8px;padding:7px 10px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--warn) 16%,var(--surface));font-size:11.5px;color:var(--fg-2)}
 #paused.show{display:flex;align-items:center;gap:8px}
 #paused button{margin-left:auto;color:var(--accent);font-weight:600;font-size:11.5px}
+#storeFull{display:none;margin-bottom:8px;padding:7px 10px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--down) 16%,var(--surface));font-size:11.5px;color:var(--fg-2)}
+#storeFull.show{display:flex;align-items:center;gap:8px}
+#storeFull button{margin-left:auto;color:var(--accent);font-weight:600;font-size:11.5px}
 /* ============ opening animation (Candle M) ============ */
 #splash{display:none;position:fixed;inset:0;z-index:300;background:var(--bg);cursor:pointer}
 .boot #splash{display:block}
@@ -536,6 +539,7 @@ span.fx-dn,small.fx-dn{animation:fxDn 1.1s ease-out;border-radius:3px}
 /* pre-market and after-hours prices (Alpaca IEX) */
 .chip.ext{background:transparent;border:1px dashed color-mix(in srgb,currentColor 45%,transparent);margin-left:4px}
 .chip.ext.up{color:var(--up)} .chip.ext.down{color:var(--down)}
+.chip.ext.stale,i.xt.stale{color:var(--warn)}
 .wmeta .r .chip.ext{border:0;padding:0;margin:0;border-radius:0;font-size:11px;font-weight:600}
 .ps .chip{margin:0}
 .idx .c i{display:block;font:normal 600 10px var(--font);margin-top:1px;white-space:nowrap}
@@ -1037,6 +1041,7 @@ table.sc tr.sub td{color:var(--muted);font-size:10.5px}
   <div id="update" class="callout"></div>
   <div id="whatsnew" class="callout"></div>
   <div id="paused"></div>
+  <div id="storeFull"></div>
   <div id="since" title="Click to clear"></div>
   <div id="banner" role="alert"></div>
   <div id="blind" class="callout" role="alert"></div>

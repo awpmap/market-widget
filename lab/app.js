@@ -63,9 +63,22 @@ const NS = "mwlab_";
 /* the same code runs as the beta (/lab/, storage "mwlab_") and, after labdev/promote.mjs, as the regular MW
    (storage "mw_"); BETA turns on the parts that only make sense in the beta (switching back, copying from MW) */
 const BETA = NS === "mwlab_", BETA_NAME = "MW" + " Beta";   // spelled in two parts so promote.mjs leaves it alone
+/* 6.6: a value that couldn't be written is read back from memory, not from the older copy still in storage (else an
+   alert's "already fired" mark never sticks and it pops up again). A full storage first drops caches that refill. */
+const failed = new Set();
 const store = {
-  get(k, d){ try{ const v = localStorage.getItem(NS+k); if (v!=null) return JSON.parse(v); }catch(e){} return (k in mem) ? mem[k] : d; },
-  set(k, v){ mem[k] = v; try{ localStorage.setItem(NS+k, JSON.stringify(v)); }catch(e){ if (!store.warned){ store.warned = true; setTimeout(()=>{ try{ mwLog("warn", "browser storage is full or blocked: " + e.message); }catch(_){} }, 0); } } }
+  get(k, d){ if (failed.has(k) && k in mem) return mem[k]; try{ const v = localStorage.getItem(NS+k); if (v!=null) return JSON.parse(v); }catch(e){} return (k in mem) ? mem[k] : d; },
+  set(k, v){ mem[k] = v; const j = JSON.stringify(v);
+    try{ localStorage.setItem(NS+k, j); failed.delete(k); }
+    catch(e){
+      let ok = false;
+      try{ ["secTk", "tr", "wire", "news"].forEach(c => { if (c !== k) localStorage.removeItem(NS+c); }); localStorage.setItem(NS+k, j); ok = true; }catch(_){}
+      if (ok){ failed.delete(k); setTimeout(()=>{ try{ mwLog("warn", "browser storage was full: cleared the headline and ticker caches"); }catch(_){} }, 0); }
+      else { failed.add(k); if (!store.warned){ store.warned = true; setTimeout(()=>{ try{ mwLog("warn", "browser storage is full or blocked: " + e.message); }catch(_){} }, 0); } }
+    }
+    store.full = failed.size > 0; },
+  /* what MW keeps in this browser, in KB */
+  usedKB(){ let n = 0; try{ for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (k && k.startsWith(NS)) n += k.length + (localStorage.getItem(k) || "").length; } }catch(e){} return Math.round(n / 1024); }
 };
 /* the live MW's storage, read-only: used once, when you copy your setup into the lab */
 const liveStore = { get(k){ try{ const v = localStorage.getItem("mw_"+k); return v!=null ? JSON.parse(v) : null; }catch(e){ return null; } } };
@@ -395,13 +408,21 @@ let lastErr = "";
 /* circuit breaker (R13): after 3 failed Finnhub calls in a row, pause it for 1, 2, 4 ... up to 15 minutes
    instead of hammering a feed that is down; the Twelve Data backup covers watchlist prices meanwhile */
 let fhBreaker = {fails:0, openUntil:0, trips:0};
+/* 6.6: a stored "Finnhub paused …" message is rebuilt whenever it is shown, so its time is always the current one */
+const fhPauseText = () => "Finnhub paused " + (fhBreaker.trips ? "after repeated failures" : "at the free data limit") + "; trying again at " + timeStr(fhBreaker.openUntil) + ".";
+const errNow = m => /^Finnhub paused/.test(m || "") ? (E.breakerOpen(fhBreaker, Date.now()) ? fhPauseText() : "Finnhub was paused; trying it again now.") : m;
 async function api(path){
-  if (E.breakerOpen(fhBreaker, Date.now())) throw new Error("Finnhub paused after repeated failures; trying again at " + timeStr(fhBreaker.openUntil) + ".");
+  // 6.6: a call that never goes out doesn't use up a slot of the minute's limit, so prices come back at once after a pause
+  if (E.breakerOpen(fhBreaker, Date.now())){ RL.times.pop(); throw new Error(fhPauseText()); }
   let r;
   try{ r = await fetchT(API + path + (path.includes("?")?"&":"?") + "token=" + encodeURIComponent(settings.key)); }
   catch(e){ fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw e; }
   if (r.status===401||r.status===403) throw new Error("Finnhub didn't accept the key. Check it in Settings.");
-  if (r.status===429){ fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw new Error("Free data limit reached for this minute. Retrying shortly."); }
+  if (r.status===429){
+    // 6.6: the minute's limit, not an outage: a short pause (Retry-After when given, at most 2 minutes) that doesn't count as a trip
+    const ra = +(r.headers && r.headers.get("Retry-After")), wait = ra > 0 ? Math.min(120, ra) * 1e3 : 60e3;
+    fhBreaker = Object.assign({}, fhBreaker, {fails:0, openUntil:Math.max(fhBreaker.openUntil || 0, Date.now() + wait)});
+    throw new Error("Free data limit reached for this minute. Retrying shortly."); }
   if (!r.ok){ if (r.status >= 500) fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw new Error("Data error " + r.status); }
   fhBreaker = E.breaker(fhBreaker, true, Date.now());
   const j = await r.json();
@@ -454,7 +475,7 @@ async function fastTick(){
     Object.keys(out).forEach(sym => {
       const v = E.fromSnapshot(out[sym], now);
       if (v.reg){
-        const prev = quotes[sym], same = !!(prev && prev.at && etDateOf(prev.at) === etNow().date);
+        const prev = quotes[sym], same = E.sameSession(prev, v.reg, now);
         const cand = E.mergeQuote(prev, v.reg, same);
         if (badPrint(sym, cand)) return;
         if (!prev || prev.c !== cand.c) changed = true;
@@ -487,7 +508,12 @@ function extFor(sym){
    after-hours trade once there is one, kept through the night and the weekend. Changes on the day, alerts and the
    portfolio's value stay on the regular session. */
 const lastPx = sym => { const x = extFor(sym), q = quotes[sym]; return x ? x.p : q && q.c > 0 ? q.c : null; };
-const extTag = x => x ? `<i class="xt" title="${x.ph === "pre" ? "Pre-market" : "After-hours"} trade at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX: the latest known price">${x.ph === "pre" ? "Pre" : "AH"}</i>` : "";
+/* 6.6: a pre-market or after-hours trade more than 15 minutes old shows its time, so it doesn't look live */
+const extOld = x => !!x && Date.now() - x.t > 15*60e3;
+const extAgo = x => { const m = Math.round((Date.now() - x.t) / 60e3), h = Math.floor(m / 60); return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : `${m}m`; };
+const extLbl = x => (x.ph === "pre" ? "Pre" : "AH") + (extOld(x) ? " " + timeStr(x.t).replace(/\s?[AP]M$/i, "") : "");
+const extOldTip = x => `Last ${x.ph === "pre" ? "pre-market" : "after-hours"} trade ${extAgo(x)} ago on IEX`;
+const extTag = x => x ? `<i class="xt${extOld(x) ? " stale" : ""}" title="${extOld(x) ? extOldTip(x) + ", at " + esc(dateTime(x.t) + " " + tzAbbr(x.t)) : `${x.ph === "pre" ? "Pre-market" : "After-hours"} trade at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX: the latest known price`}">${extLbl(x)}</i>` : "";
 
 const xaOn = ()=> !cfg.hiddenMk.includes("__xa");
 function marketSyms(){ return [...cfg.myMk, ...[...MARKETS.indices, ...MARKETS.sectors, ...MARKETS.other].map(m=>m.sym).filter(s=>!cfg.hiddenMk.includes(s)), ...(xaOn()?XASSET.map(x=>x.sym):[])]; }
@@ -498,7 +524,7 @@ const health = {ok:0, total:0, fail:[], backup:[], bad:[], badWhy:{}, err:"", at
    price and % change disagree is dropped. A big move is held for one refresh and shown once the next agrees. */
 const pendingPx = {};
 function badPrint(sym, q){
-  const prev = quotes[sym], same = prev && prev.c > 0 && prev.at && etDateOf(prev.at) === etNow().date ? prev : null;
+  const prev = quotes[sym], same = E.sameSession(prev, q, Date.now()) ? prev : null;
   const v = E.screenQuote(q, same, volOf(sym), E.BROAD.has(sym), pendingPx[sym]);
   if (v.action === "accept"){ delete pendingPx[sym]; delete health.badWhy[sym]; return false; }
   if (v.action === "hold") pendingPx[sym] = v.hold;
@@ -534,7 +560,7 @@ function sparkAdd(sym, c, day, now){
 }
 function takeQuote(sym, q, now){
   now = now || Date.now();
-  const prev = quotes[sym], day = etNow().date, same = !!(prev && prev.at && etDateOf(prev.at) === day);
+  const prev = quotes[sym], day = etNow().date, same = E.sameSession(prev, q, now);
   const m = E.mergeQuote(prev, q, same); m.at = now; quotes[sym] = m;
   pushTick(sym, m); sparkAdd(sym, m.c, day, now);
   return m;
@@ -659,7 +685,7 @@ async function loadHist(syms){
       // watchlist tickers keep ~3 months of daily bars here for the anchored VWAP and daily range; every symbol's full
       // history (up to ~5 years) goes to this PC's database for the risk figures
       const bars = watchSet.has(sym) ? allBars.slice(0, 70) : null;
-      hist[sym] = {v:5, date:today, last:vals[0], refs, sma20:avg(20), sma50:avg(50), sma100:avg(100), sma200:avg(200), vol, ve, c4, bars, n:allBars.length, src:"Twelve Data daily bars"};
+      hist[sym] = {v:5, date:today, last:vals[0], refs, sma20:avg(20), sma50:avg(50), sma100:avg(100), sma200:avg(200), vol, ve, c4, bars, n:allBars.length, tail:vals.slice(0, 8).map(v => [v.d, v.c]), src:"Twelve Data daily bars"};
       delete statsCache[sym];
       barsMem[sym] = allBars; idbPut("bars", {sym, date:today, bars:allBars}).catch(()=>{});
       if (chSym === sym) safe("chart", drawChart);
@@ -975,13 +1001,15 @@ async function tick(){
     loadMetrics(syms).then(()=>{ renderAll(); checkAlerts(); });
   } finally {
     busy = false; $("bRefresh").classList.remove("spin");
-    $("err").textContent = lastErr ? lastErr + (health.backup.length ? ` Using the Twelve Data backup for ${health.backup.length} symbol(s).` : "") : ""; renderAll();
+    errLine(); renderAll();
     // a rejected key is shown up top (not just in the line at the bottom), with a way to fix it
     const keyBad = /didn't accept the key/.test(lastErr || "");
     $("keyBad").classList.toggle("hide", !keyBad);
     if (keyBad) $("keyBadBk").textContent = health.backup.length ? ` Meanwhile the Twelve Data backup is pricing ${health.backup.length} of your symbols.` : "";
   }
 }
+
+function errLine(){ $("err").textContent = lastErr ? errNow(lastErr) + (health.backup.length ? ` Using the Twelve Data backup for ${health.backup.length} symbol(s).` : "") : ""; }
 
 /* ---------- is MW actually watching? (R3) ----------
    Coverage = watchlist tickers with a fresh price that can alert. Under 50% for 5 minutes while the
@@ -1227,7 +1255,7 @@ function ageInfo(q){
   const fr = freshOf(q); return fr.ok ? null : {txt:"stale", why:fr.why};
 }
 const ageChip = (sym, q, off) => { const a = off ? null : ageInfo(q); return a ? `<span class="chip stale" title="${esc(a.why)}. Alerts for ${esc(sym)} wait for a fresh price.">${a.txt}</span>` : ""; };
-const extChip = sym => { const x = extFor(sym); return x ? `<span class="chip ext ${cls(x.pct)}" title="${x.ph === "pre" ? "Pre-market" : "After-hours"} trade of ${fmtPx(x.p)} at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX (Alpaca's free feed), against the close of ${fmt$(x.base)}. It's the price shown until the next trade. One exchange and thin trading, so treat it as a guide.">${x.ph === "pre" ? "Pre" : "AH"} ${fmtSh$(x.p - x.base, x.p)} ${fmtPct(x.pct,1)}</span>` : ""; };
+const extChip = sym => { const x = extFor(sym); return x ? `<span class="chip ext ${cls(x.pct)}${extOld(x) ? " stale" : ""}" title="${extOld(x) ? extOldTip(x) + ". " : ""}${x.ph === "pre" ? "Pre-market" : "After-hours"} trade of ${fmtPx(x.p)} at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX (Alpaca's free feed), against the close of ${fmt$(x.base)}. It's the price shown until the next trade. One exchange and thin trading, so treat it as a guide.">${extLbl(x)} ${fmtSh$(x.p - x.base, x.p)} ${fmtPct(x.pct,1)}</span>` : ""; };
 /* fundamentals from the daily Finnhub metrics call (no extra calls) */
 function fundHtml(sym){
   const f = (metrics[sym] || {}).f; if (!f) return "";
@@ -1468,8 +1496,9 @@ function rangeBar(lo, hi, v, loLbl, hiLbl){
 }
 function heatColor(p, cap){
   if (p == null || !isFinite(p)) return "var(--surface-2)";
+  p = +p.toFixed(2); if (p === 0) return "var(--surface-2)";   // 6.6: flat (0.00%) is neither up nor green
   const a = Math.min(1, Math.abs(p)/cap), pct = Math.round(18 + a*62);
-  return `color-mix(in srgb, ${p>=0?"var(--up)":"var(--down)"} ${pct}%, var(--surface-2))`;
+  return `color-mix(in srgb, ${p>0?"var(--up)":"var(--down)"} ${pct}%, var(--surface-2))`;
 }
 
 /* ---------- this PC's database (IndexedDB "mwlab"): price history and recordings (older versions also kept an alert journal) ----------
@@ -1922,10 +1951,22 @@ function holdRow(r, P){
 }
 
 /* ---------- markets ---------- */
+/* 6.6: the 5D base is the close 5 sessions before the session the price shown belongs to, so on a weekend, a holiday
+   or before the open (when the price IS the last close) it doesn't cover only 4. Crypto trades every day: today's rule. */
+function ref5For(sym){
+  const h = hist[sym]; if (!h) return null;
+  if (!h.tail) return h.refs && h.refs["5D"] ? [h.refs["5D"].d, h.refs["5D"].c] : null;
+  const q = quotes[sym], allDays = h.tail.some(x => !isTradingDay(x[0]));
+  return E.ref5(h.tail, allDays ? etNow().date : q && q.t ? E.quoteDay(q.t * 1000) : E.lastSessionDate(Date.now()));
+}
+function refFor(sym, period){
+  if (period === "5D"){ const r = ref5For(sym); return r ? {d:r[0], c:r[1]} : null; }
+  const h = hist[sym]; return h && h.refs ? h.refs[period] : null;
+}
 function pctFor(sym, period){
   const q = quotes[sym];
   if (period === "1D") return q ? q.dp : null;
-  const h = hist[sym], ref = h && h.refs[period];
+  const h = hist[sym], ref = refFor(sym, period);
   if (ref && ref.c){ const now = q && q.c ? q.c : h.last.c; return (now/ref.c - 1)*100; }
   const m = metrics[sym], P = PERIODS.find(p=>p.k===period);
   return m && m.r && P && P.f ? (m.r[P.f] ?? m.r[period] ?? null) : null;
@@ -1934,13 +1975,13 @@ function pctFor(sym, period){
 function chgFor(sym, period){
   const q = quotes[sym], pct = pctFor(sym, period);
   if (period === "1D") return {pct, usd: chgOf(q)};
-  const h = hist[sym], ref = h && h.refs && h.refs[period], now = q && q.c > 0 ? q.c : h && h.last ? h.last.c : null;
+  const h = hist[sym], ref = refFor(sym, period), now = q && q.c > 0 ? q.c : h && h.last ? h.last.c : null;
   if (ref && ref.c > 0 && now > 0) return {pct, usd: now - ref.c};
   // no reference close on this PC (history not loaded yet): work the dollars back from the percent
   return {pct, usd: pct != null && isFinite(pct) && pct > -100 && now > 0 ? now - now / (1 + pct / 100) : null};
 }
 function refDate(period){
-  for (const s of marketSyms()){ const r = hist[s] && hist[s].refs[period]; if (r) return r.d; }
+  for (const s of marketSyms()){ const r = refFor(s, period); if (r) return r.d; }
   return null;
 }
 /* cross-asset tone (R12): a heuristic, not a signal. Each ETF's move is scored against its own normal day
@@ -1950,7 +1991,7 @@ function regime(){
   const d = sym => quotes[sym] && isFinite(quotes[sym].dp) ? quotes[sym].dp : null;
   const spy = d("SPY"), vix = d("VIXY"), hyg = d("HYG"), ief = d("IEF"), uup = d("UUP"), smh = d("SMH"), rsp = d("RSP");
   if (spy == null) return null;
-  const inp = {}; ["SPY","QQQ","VIXY","HYG","IEF","UUP","SMH","RSP"].forEach(s => { const h = hist[s]; if (d(s) != null) inp[s] = {dp:d(s), vol: h && h.vol || null, r5: h && h.c4 && quotes[s] && quotes[s].c ? (quotes[s].c / h.c4 - 1) * 100 : null}; });
+  const inp = {}; ["SPY","QQQ","VIXY","HYG","IEF","UUP","SMH","RSP"].forEach(s => { const h = hist[s]; if (d(s) != null) inp[s] = {dp:d(s), vol: h && h.vol || null, r5: (r => r && quotes[s] && quotes[s].c ? (quotes[s].c / r[1] - 1) * 100 : null)(ref5For(s))}; });
   const T = E.tone(inp, toneK);
   if (!T) return null;
   if (T.k !== toneK){ toneK = T.k; store.set("toneK", toneK); }
@@ -1991,12 +2032,12 @@ function renderMarkets(){
   // breadth (R12): only the 11 S&P sector funds, which split the index without overlap
   const sec11 = sec.filter(m => SPDR11.includes(m.sym));
   const secP = sec11.map(m => pctFor(m.sym, "1D")).filter(v => v!=null);
-  const upN = secP.filter(v => v >= 0).length;
+  const upN = secP.filter(v => +v.toFixed(2) > 0).length, dnN = secP.filter(v => +v.toFixed(2) < 0).length, flatN = secP.length - upN - dnN;
   const above = sec11.filter(m => { const h = hist[m.sym], q = quotes[m.sym]; return h && h.sma50 && q && q.c; });
   const aboveN = above.filter(m => quotes[m.sym].c > hist[m.sym].sma50).length;
   const rg = xaOn() ? regime() : null;
   $("mk-sum").innerHTML = idx.slice(0,2).map((m,i)=>{ const p = pctFor(m.sym,"1D"); return `<span class="${i?"mk-nq":""}">${esc(m.name.replace(" 500","").replace(" 100",""))} <b class="${cls(p)}">${fmtPct(p,1)}</b></span>`; }).join("") +
-    (rg ? `<span class="rg ${rg.k}" title="${esc(RG_TIP + "\n\nRight now: " + (rg.why.join(", ") || "no strong signal"))}">${rg.label}</span>` : secP.length?`<span class="muted mk-up">${upN}/${secP.length} up</span>`:"");
+    (rg ? `<span class="rg ${rg.k}" title="${esc(RG_TIP + "\n\nRight now: " + (rg.why.join(", ") || "no strong signal"))}">${rg.label}</span>` : secP.length?`<span class="muted mk-up">${upN} of ${secP.length} up</span>`:"");
   const multi = sym => ["1D","5D","1M","YTD"].map(k => { const c = chgFor(sym, k); return c.pct == null ? null : `${k} ${k === "1D" ? chgTxt(c.usd, c.pct, 2, quotes[sym] && quotes[sym].c) : fmtPct(c.pct, 1)}`; }).filter(Boolean).join(" · ");
   // every tile and index cell shows the change over the chosen time frame in percent and, under it, in dollars for one share
   const tiles = arr => { let a = arr.map(m => ({...m, ...chgFor(m.sym, per)}));
@@ -2014,7 +2055,7 @@ function renderMarkets(){
     <div class="toolbar"><button class="sec-t" data-act="sectors" style="flex:1;font-size:11px;text-align:left;display:flex;align-items:center;gap:4px" title="Show or hide the sector tiles"><svg class="chev" style="width:11px;height:11px;${settings.secHide?"transform:rotate(-90deg)":""}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg>Sectors</button>
       <div class="seg" id="ordSeg"><button data-ord="fixed" class="${settings.heatOrder!=="rank"?"on":""}" title="Tiles stay in the same place">Fixed</button><button data-ord="rank" class="${settings.heatOrder==="rank"?"on":""}" title="Best to worst">Ranked</button></div><button class="rbtn secref" data-act="secref" title="Refresh every sector tile now" aria-label="Refresh sectors" ${refreshMany.busy?"disabled":""}>${refreshMany.busy?"…":"↻"}</button><button class="rbtn" data-act="map" title="Open the market map: about 200 funds in 11 panels (M)">Map</button><button class="rbtn" data-open="markets" title="Add your own tickers to the market tiles, or hide any tile (Settings → Markets)">Edit</button></div>
     ${settings.secHide ? "" : `<div class="heat">${tiles(sec)}</div>${fSec ? mkFocusHtml() : ""}`}
-    ${secP.length?`<div class="breadth" title="How many of the 11 S&amp;P sector funds (XLK to XLRE) are up today, and how many trade above their 50-day average. Chips, power grid and software are left out because they overlap those 11."><span>${upN} of ${secP.length} sectors up today${above.length?` · ${aboveN} of ${above.length} above 50-day`:""}</span><span class="bar"><i style="width:${(upN/secP.length*100).toFixed(0)}%"></i></span></div>`:""}
+    ${secP.length?`<div class="breadth" title="How many of the 11 S&amp;P sector funds (XLK to XLRE) are up today, and how many trade above their 50-day average. Chips, power grid and software are left out because they overlap those 11."><span>${upN} up · ${dnN} down${flatN ? " · " + flatN + " flat" : ""}${above.length?` · ${aboveN} of ${above.length} above 50-day`:""}</span><span class="bar"><i style="width:${(upN/secP.length*100).toFixed(0)}%"></i></span></div>`:""}
     ${erPanelHtml()}
     ${anyPeriod?"":`<div class="note">${per} isn't loaded yet. ${settings.tdKey?"History loads in the background (about 3 minutes the first time each day).":"Add a free Twelve Data key in Settings to unlock 1M, 3Y and 5Y and make every time frame exact."}</div>`}
     ${per!=="1D"&&refDate(per)?`<div class="note">${per} change since ${(d=>(+d.slice(5,7))+"/"+(+d.slice(8,10))+"/"+d.slice(2,4))(refDate(per))}</div>`:""}`;
@@ -2196,8 +2237,11 @@ function dataState(){
   const ses = session(), ms = refreshMs(), age = lastUpdate ? Date.now() - lastUpdate : Infinity;
   if (ses.s === "unknown") return {k:"bad", why:"Market calendar expired; alerts are off"};
   if (!settings.key) return {k:"bad", why:"No market-data key yet"};
+  if (store.full) return {k:"bad", why:"Browser storage is full"};
   if (health.at && health.total && health.ok === 0) return {k:"bad", why:"No prices came back on the last refresh"};
   if (ses.s === "open" && watchSt && watchSt.state === "blind") return {k:"bad", why:"Not watching: too few fresh prices"};
+  if (E.breakerOpen(fhBreaker, Date.now())) return {k:"stale", why:"Finnhub paused until " + timeStr(fhBreaker.openUntil) + (alpOn() && !alpSt.err ? "; Alpaca still updating prices" : "")};
+  if (ses.s === "ext" && alpOn() && !document.hidden && (alpSt.err || (alpSt.at && Date.now() - alpSt.at > 3*60e3))) return {k:"stale", why:"Pre-market/after-hours prices stopped" + (alpSt.err ? ": " + alpSt.err : "")};
   if (ses.s === "open" && ms && age > Math.max(2*ms, 3*60e3)) return {k:"stale", why:`Prices are ${Math.round(age/60000)} min old`};
   if (health.fail.length) return {k:"stale", why:`${health.fail.length} symbol(s) didn't update`};
   return {k:"ok", why:""};
@@ -2225,6 +2269,7 @@ function renderPill(ses = session(), ds = dataState()){
 }
 function renderFrame(){
   const ses = session(), ds = dataState();
+  if (/^Finnhub paused/.test(lastErr)) errLine();
   $("mkt").className = "pill " + (ses.s==="open"?"open":ses.s==="ext"?"ext":"") + (ds.k!=="ok" ? " " + ds.k : "");
   const ageMin = lastUpdate ? Math.round((Date.now()-lastUpdate)/60000) : 0;
   renderPill(ses, ds);
@@ -2237,6 +2282,8 @@ function renderFrame(){
   const p = $("paused");
   p.classList.toggle("show", !!pausedNow());
   if (pausedNow()) p.innerHTML = `<span>Alerts paused for the rest of today</span><button data-act="resume">Resume</button>`;
+  const sf = $("storeFull");
+  if (sf){ sf.classList.toggle("show", !!store.full); if (store.full && !sf.innerHTML) sf.innerHTML = `<span>Storage is full: changes aren't being saved. Settings → Diagnostics.</span><button data-act="storefull">Open</button>`; }
   $("mPauseLbl").textContent = pausedNow() ? "Resume alerts" : "Pause alerts today";
   if (!$("statusPop").classList.contains("hide")) renderStatus();
 }
@@ -2281,12 +2328,12 @@ function renderStatus(){
       return kv("Fund prices", `${fs.length} fund${fs.length > 1 ? "s" : ""}, priced ${esc(navDayLabel(d))}` + (behind ? ` · ${esc(navDayLabel(E.navDueDate(now)))} not posted yet` : "") + (at ? ` · checked ${timeStr(at)}` : "")); })()}
     ${kv("Translation", !trOn() ? "off" : `${trSt.ok} this session${trSt.via ? " · " + esc(trSt.via) : ""}${trQ.length ? " · " + trQ.length + " waiting" : ""}${trSt.err ? " · ⚠ " + esc(trSt.err) : ""}`)}
     ${kv("Live wire", WIRE_SRC.filter(x => wireOn(x.k) && wireAvail(x)).map(x => esc(x.b) + ": " + esc(wireHealth(x).t)).join(" · ") || (NATIVE ? "desktop app 1.3 needed" : "Alpaca/Finnhub keys needed"))}
-    ${news.at ? kv("News", `${newsItems().length} headline${newsItems().length === 1 ? "" : "s"} · updated ${timeStr(news.at)}` + (news.err ? ` · ⚠ ${esc(news.err)}` : "")) : ""}
+    ${news.at ? kv("News", `${newsItems().length} headline${newsItems().length === 1 ? "" : "s"} · updated ${timeStr(news.at)}` + (news.err ? ` · ⚠ ${esc(errNow(news.err))}` : "")) : ""}
     ${settings.tdKey ? kv("Twelve Data today", budgetHtml(L, ses)) : kv("Twelve Data", "no key")}
     ${(()=>{ const L = E.econEvents(now - 3*864e5, now).filter(ev => econShort(ev.k, ev.d)).pop(); return L ? kv("Last release", `${esc(L.name)} ${esc(econShort(L.k, L.d))} · ${esc(whenStr(L.t))}`) : ""; })()}
     ${(()=>{ const M = E.nextMacro(now, 3); return M.expired ? kv("Coming up", "Fed and inflation dates ended " + E.MACRO_VALID_TO) : M.list.length ? kv("Coming up", M.list.map(x => `${esc(x.name)} ${esc(macroWhen(x.t))}`).join("<br>")) : ""; })()}
     ${settings.hcUrl ? kv("Healthchecks", health.hc ? (health.hc.err ? "ping failed: " + esc(health.hc.err) : `pinged ${timeStr(health.hc.at)}${health.hc.fail ? " (reported a problem)" : ""}`) : "pings while the market is open") : ""}
-    ${lastErr ? `<div class="err" style="margin:6px 0 0">${esc(lastErr)}</div>` : ""}`;
+    ${lastErr ? `<div class="err" style="margin:6px 0 0">${esc(errNow(lastErr))}</div>` : ""}`;
 }
 /* one Twelve Data budget for the day, split by feature (R13) */
 const BUDGET_NAMES = {hist:"history", vwap:"VWAP", backup:"backup quotes", nav:"fund prices", intraday:"intraday charts", chart:"chart window", xcheck:"cross-checks", other:"other"};
@@ -2580,6 +2627,7 @@ document.addEventListener("click", e=>{
   if (e.target.closest("[data-grip]")){ e.stopPropagation(); return; }
   const sz = e.target.closest("[data-snzsym]"); if (sz){ e.stopPropagation(); snooze(sz.dataset.snzsym, sz.dataset.how); return; }
   if (e.target.closest("[data-act=resume]")){ togglePause(); return; }
+  if (e.target.closest("[data-act=storefull]")){ openSheet("diag"); return; }
   { const nr = e.target.closest("[data-navref]"); if (nr){ e.stopPropagation(); const sym = nr.dataset.navref, had = (navs[sym] || {}).date; toast("Checking " + sym + "…");
       loadNav(sym, true).then(()=>{ const n = navs[sym] || {}; toast(n.err ? "Couldn't update " + sym + ": " + n.err : !n.nav ? "No price for " + sym + " yet" : n.date === had ? `${sym}: still the ${navDayLabel(n.date)} price (${fmt$(n.nav)}). The next one isn't posted yet.` : `${sym} ${fmt$(n.nav)} for ${navDayLabel(n.date)}`); }); return; } }
   const rm = e.target.closest("[data-wrm]"); if (rm){ e.stopPropagation(); watchRemove(rm.dataset.wrm); return; }
@@ -3071,7 +3119,8 @@ function showTab(tab){
         <div class="kvs">
           <span>Errors this session</span><b style="color:${errCount?"var(--warn)":"inherit"}">${errCount}</b>
           <span>Last price update</span><b>${lastUpdate ? dateTime(lastUpdate) : "—"}</b>
-          <span>Data</span><b>${esc(health.err || (health.total ? health.ok + " of " + health.total + " prices" : "—"))}</b>
+          <span>Data</span><b>${esc(errNow(health.err) || (health.total ? health.ok + " of " + health.total + " prices" : "—"))}</b>
+          <span>Storage used</span><b style="color:${store.full?"var(--down)":"inherit"}">${store.usedKB()} KB${store.full ? " · full: changes aren't being saved" : ""}</b>
         </div></div>
       <div class="field"><label>Log</label><p>What MW Beta did and any errors, newest at the bottom. Times in the log are UTC. It never contains your API keys. If something goes wrong, click Copy and paste it to me.</p>
         <textarea class="code" id="dLog" readonly spellcheck="false" style="height:220px">${esc(logBuf.join("\n"))}</textarea></div>
@@ -3347,7 +3396,7 @@ function renderNews(){
     + (shut && top ? `<span class="nw-latest" title="${esc(trH(top))}">${top.syms[0] ? `<b>${esc(top.syms[0])}</b> ` : ""}${esc(trH(top))}</span>` : nwBusy ? `<span class="muted">updating…</span>` : news.at ? `<span class="muted" title="Headlines refresh every 15 minutes">updated ${timeStr(news.at)}</span>` : "");
   const anyWire = WIRE_SRC.some(x => wireOn(x.k) && wireAvail(x));
   if (!settings.key && !anyWire){ body.innerHTML = `<div class="empty" style="padding:6px 4px 2px">Headlines appear once your Finnhub key is in Settings.</div>`; return; }
-  if (!items.length && !wireItems().length){ body.innerHTML = (NATIVE && wireNative === false ? wireCallout() : "") + `<div class="empty" style="padding:6px 4px 2px">${nwBusy || !news.at ? "Loading headlines…" : news.err ? "Headlines didn't load (" + esc(news.err) + "). " : "No headlines in the last 3 days for your tickers. "}${nwBusy || !news.at ? "" : `<button data-nw="ref">Try again</button>`}</div>`; return; }
+  if (!items.length && !wireItems().length){ body.innerHTML = (NATIVE && wireNative === false ? wireCallout() : "") + `<div class="empty" style="padding:6px 4px 2px">${nwBusy || !news.at ? "Loading headlines…" : news.err ? "Headlines didn't load (" + esc(errNow(news.err)) + "). " : "No headlines in the last 3 days for your tickers. "}${nwBusy || !news.at ? "" : `<button data-nw="ref">Try again</button>`}</div>`; return; }
   const TABS = [["live","Live"],["all","All"],["mine","Holdings"],["watch","Watchlist"],["market","Market"]].map(([k, n]) => ({k, n, L: k === "live" ? liveList(settings.liveF) : nwList(k)})).filter(t => t.k === "all" || t.k === "live" || t.L.length);
   const tab = TABS.some(t => t.k === settings.newsTab) ? settings.newsTab : "live", inTab = TABS.find(t => t.k === tab).L, live = tab === "live";
   // ticker chips: who the headlines in this tab are about, most headlines first
@@ -3817,6 +3866,29 @@ function schedule(now){
   const run = async ()=>{ try{ await tick(); }catch(e){ report(e); mwLog("error", "refresh: " + (e && e.message || e)); } finally{ next(); } };
   if (now) run(); else next();
 }
+/* 6.6: back from a Wi-Fi drop or a sleeping laptop. Wait for the network, check it really answers, then clear the
+   pauses that the failed calls left behind (Finnhub's breaker, Alpaca's back-off, news feed back-offs) and refresh. */
+async function recoverNet(why){
+  if (recoverNet.busy) return; recoverNet.busy = true;
+  const t0 = Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms));
+  try{
+    for (const wait of [0, 3e3, 10e3, 30e3]){
+      if (wait) await sleep(wait);
+      for (let i = 0; i < 100 && !navigator.onLine; i++) await sleep(3e3);
+      let ok = false;
+      try{ ok = (await fetchT("version.json?t=" + Date.now(), {cache:"no-store"}, 5000)).ok; }catch(e){}
+      if (!ok) continue;
+      fhBreaker = {fails:0, openUntil:0, trips:0};
+      alpSt.fail = 0; alpSt.pauseUntil = 0;
+      Object.keys(wireSt).forEach(k => { const st = wireSt[k]; if (st && st.errs > 0){ st.errs = 0; st.next = 0; } });
+      schedule(true); fastTick();
+      mwLog("info", "back online after " + Math.round((Date.now() - t0) / 1e3) + " s (" + why + ")");
+      return;
+    }
+    mwLog("warn", "network still not answering after a " + why + "; the regular refresh keeps trying");
+  }finally{ recoverNet.busy = false; }
+}
+addEventListener("online", ()=> recoverNet("network back"));
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && refreshMs() && lastUpdate && Date.now()-lastUpdate > refreshMs()) schedule(true); });
 
 /* ---------- app shell: title bar overlay, first-run size, offline cache ---------- */
@@ -3887,20 +3959,29 @@ async function checkUpdates(force){
    old, try at most twice more a minute apart, then stop asking and say GitHub is still publishing it. */
 const UPD_FILES = ["./", "index.html", "boot.js", "engine.js", "app.js", "map.js", "pulse.js", "radar.js", "plan.js", "sw.js"];
 async function freshFiles(){
-  await Promise.all(UPD_FILES.map(f => fetchT(f + (f.includes("?") ? "&" : "?") + "u=" + Date.now(), {cache:"no-store"}, 10000).catch(()=>{})));   // reach the newest copy on GitHub
+  const got = await Promise.all(UPD_FILES.map(f => fetchT(f + (f.includes("?") ? "&" : "?") + "u=" + Date.now(), {cache:"no-store"}, 10000).catch(()=>null)));   // reach the newest copy on GitHub
+  // 6.6: offline (or GitHub not answering): keep the offline copy and don't reload into a page that can't load
+  if (["index.html", "engine.js", "app.js"].some(f => { const r = got[UPD_FILES.indexOf(f)]; return !(r && r.ok); })) return false;
   await Promise.all(UPD_FILES.map(f => fetch(f, {cache:"reload"}).catch(()=>{})));   // and overwrite the cached copies the page will load
   try{ const ks = await caches.keys(); await Promise.all(ks.filter(k => /^mw(lab)?-shell-/.test(k)).map(k => caches.delete(k))); }catch(e){}
   try{ const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }catch(e){}
+  return true;
 }
 function updTries(){ try{ const t = JSON.parse(sessionStorage.getItem(NS + "updTry") || "{}"); return t && t.v === upd.widget && Date.now() - (t.at || 0) < 20*60e3 ? t : {v:upd.widget, n:0, at:Date.now()}; }catch(e){ return {v:upd.widget, n:0, at:Date.now()}; } }
 async function reloadForUpdate(){
   if (reloadForUpdate.busy) return; reloadForUpdate.busy = true;
   const t = updTries();
-  if (t.n >= 3){ reloadForUpdate.busy = false; upd.publishing = true; renderVersion(); toast("GitHub is still publishing MW " + upd.widget + ". It installs by itself in a few minutes."); mwLog("warn", "update " + upd.widget + " still serves " + APP_VERSION + " after 3 reloads"); return; }
+  if (t.n >= 3){ reloadForUpdate.busy = false; upd.publishing = true; renderVersion(); toast("GitHub is still publishing MW " + upd.widget + ". It installs by itself in a few minutes."); mwLog("warn", "update " + upd.widget + " still serves " + APP_VERSION + " after 3 reloads");
+    // 6.6: look again every 5 minutes; once 20 minutes have passed since the first try, start over with 3 fresh tries
+    const later = () => { clearTimeout(reloadForUpdate.retry); reloadForUpdate.retry = setTimeout(async () => {
+      await checkUpdates(true); if (!newer(upd.widget, APP_VERSION)) return;
+      if (Date.now() - t.at > 20*60e3){ try{ sessionStorage.removeItem(NS + "updTry"); }catch(e){} store.set("autoRel", ""); reloadForUpdate(); }
+      else later(); }, 5*60e3); };
+    later(); return; }
   mwLog("info", "reloading for widget " + upd.widget + (t.n ? " (try " + (t.n + 1) + ")" : ""));
   toast("Updating to MW " + upd.widget + "…");
+  if (!(await freshFiles())){ reloadForUpdate.busy = false; store.set("autoRel", ""); toast("Offline, so the update waits"); mwLog("warn", "update " + upd.widget + " waits: the new files didn't download"); return; }
   try{ sessionStorage.setItem(NS + "updTry", JSON.stringify({v:upd.widget, n:t.n + 1, at:t.at || Date.now()})); }catch(e){}
-  await freshFiles();
   location.replace(location.pathname + "?v=" + encodeURIComponent(upd.widget || Date.now()) + "&r=" + (t.n + 1) + location.hash);
 }
 /* came back from an update reload still on the old code (a cache answered first): retry after a minute, quietly */
@@ -3940,7 +4021,7 @@ function renderVersion(){
   $("bMore").title = st.any ? "Menu · update available" : "Menu";
   const el = $("update"), parts = [];
   if (st.appNew) parts.push(`<div><b>New desktop app: ${esc(upd.app.tag.replace(/^(lab-)?app-v/,""))}</b> ${nat.state ? `You have ${esc(nat.state.version)}.` : "Your app is too old to report its version."} Quit ${labShell() ? "MW Lab" : "MW"} from the tray, run the installer, your settings stay. <button class="lnk" data-upd="app">Download</button></div>`);
-  if (st.widgetNew && upd.publishing) parts.push(`<div><b>Installing MW Beta ${esc(upd.widget)}…</b> GitHub is still sending out the new files (this can take a few minutes after a release). MW finishes it by itself; nothing to click.</div>`);
+  if (st.widgetNew && upd.publishing) parts.push(`<div><b>Installing MW Beta ${esc(upd.widget)}…</b> GitHub is still sending out the new files (this can take a few minutes after a release). MW finishes it by itself. <button class="lnk" data-upd="reload">Try again</button></div>`);
   else if (st.widgetNew) parts.push(`<div><b>MW Beta ${esc(upd.widget)} is ready</b> You're on ${esc(APP_VERSION)}.${inMarketHours() ? " It installs by itself after the close, or now if you click:" : ""} <button class="lnk" data-upd="reload">Reload now</button></div>`);
   if (parts.length && store.get("updDismiss", "") !== (upd.widget || "") + "|" + (upd.app && upd.app.tag || "")){
     el.innerHTML = parts.join("") + `<button class="x" data-upd="dismiss" aria-label="Hide until the next version">×</button>`; el.classList.add("show");
@@ -3963,7 +4044,7 @@ $("bVer").onclick = e=>{ e.stopPropagation(); const st = updState(); if (st.any)
 $("update").onclick = e=>{
   const b = e.target.closest("[data-upd]"); if (!b) return;
   if (b.dataset.upd === "app") openExt(upd.app.dl || upd.app.url);
-  else if (b.dataset.upd === "reload") reloadForUpdate();
+  else if (b.dataset.upd === "reload"){ try{ sessionStorage.removeItem(NS + "updTry"); }catch(e){} reloadForUpdate(); }
   else { store.set("updDismiss", (upd.widget || "") + "|" + (upd.app && upd.app.tag || "")); renderVersion(); }
 };
 if (NATIVE){
@@ -3983,7 +4064,7 @@ if (NATIVE){
   const alive = ()=> nat.invoke("shell_alive").catch(()=>{});
   alive(); setInterval(alive, 30e3);
   // the tray app calls this when it hasn't heard from the page (timers held back while hidden)
-  window.__mwWake = why => { mwLog("info", "woken by " + why); alive(); if (refreshMs() && (!lastUpdate || Date.now() - lastUpdate > refreshMs())) schedule(true); safe("frame", renderFrame); };
+  window.__mwWake = why => { mwLog("info", "woken by " + why); alive(); if (refreshMs() && (!lastUpdate || Date.now() - lastUpdate > refreshMs())) recoverNet(why); safe("frame", renderFrame); };
 }
 /* opening animation hand-off (R21a): it ends as soon as prices are in (after a short 0.6 s minimum so it never
    flashes), 3 s at most; the logo flies into the title bar and the app shows through. A click skips it. */
@@ -4046,6 +4127,9 @@ renderVersion(); setTimeout(()=>checkUpdates(), 4000); setInterval(()=>checkUpda
 // (this catches refreshes that stopped altogether, not just ones that came back empty)
 setInterval(()=>{ safe("frame", renderFrame); safe("health", watchHealth); updateTray(); }, 30e3);
 setInterval(()=>{ try{ renderPill(); }catch(e){} }, 10e3);
+// 6.6: a clock that jumped means the computer slept (the browser has no wake event): recover the feeds at once
+let lastBeat = Date.now();
+setInterval(()=>{ const n = Date.now(); if (n - lastBeat > 75e3) recoverNet("wake"); lastBeat = n; }, 30e3);
 setInterval(()=> safe("econ", econTick), 15e3); setTimeout(()=> safe("econ", econTick), 4000);   // economic release results (6.5)   // keeps the countdown to the minute
 addEventListener("resize", ()=>{ clearTimeout(applyLayout._r); applyLayout._r = setTimeout(()=>{ safe("layout", applyLayout); safe("news bar", nwFit); safe("strip", stripFit); safe("account headers", grpFit); }, 150); });
 addEventListener("resize", ()=>{ clearTimeout(renderPill._r); renderPill._r = setTimeout(()=>{ try{ renderPill(); }catch(e){} }, 120); });
