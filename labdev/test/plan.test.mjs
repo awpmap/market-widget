@@ -105,9 +105,9 @@ test("next-up cards: big events only, soonest first, a just-released one stays f
 });
 test("countdown text", () => {
   assert.equal(E.planLeft(0), "now"); assert.equal(E.planLeft(-5), "now");
-  assert.equal(E.planLeft(30e3), "1 min"); assert.equal(E.planLeft(45 * 60e3), "45 min");
-  assert.equal(E.planLeft(2 * 3600e3 + 5 * 60e3), "2 h 05 min");
-  assert.equal(E.planLeft(27 * 3600e3), "1 d 3 h"); assert.equal(E.planLeft(14 * 86400e3 + 8 * 3600e3), "14 d 8 h");
+  assert.equal(E.planLeft(30e3), "1m"); assert.equal(E.planLeft(45 * 60e3), "45m");
+  assert.equal(E.planLeft(2 * 3600e3 + 5 * 60e3), "2h 05m");
+  assert.equal(E.planLeft(27 * 3600e3), "1d 3h"); assert.equal(E.planLeft(14 * 86400e3 + 8 * 3600e3), "14d 8h");
   assert.equal(E.planDayWord("2026-12-09", "2026-12-09"), "today"); assert.equal(E.planDayWord("2026-12-10", "2026-12-09"), "tomorrow"); assert.equal(E.planDayWord("2026-12-14", "2026-12-09"), "in 5 days");
 });
 test("coverage: a schedule that ends inside the window is reported, and FOMC minutes are not invented", () => {

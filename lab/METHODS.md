@@ -167,7 +167,7 @@ Every saved change keeps a copy (the last 30; edits of the same kind within 10 m
 - Prices: `E.mapSnap` turns an Alpaca snapshot into the regular price (live in market hours, else the daily bar's
   close, which excludes extended hours), the previous close, and any later pre-market or after-hours trade. A fund
   with no IEX trade yet in today's session shows no change (quiet), not yesterday's move.
-- Time frames: `E.mapRefs`, the same rules as the Markets panel (5D = the close 5 sessions back counting today; months
+- Time frames: `E.mapRefs`, the same rules as the Markets panel (5D = the close 5 sessions before the session shown, see below; months
   = the last close on or before that date; YTD = last year's final close), from split-adjusted IEX daily bars.
 - Colors: intensity = (|change| / cap)^0.8, caps 3% (1D), 6% (5D), 10% (1M), 15% (3M), 25% (YTD), 35% (1Y), 2% (Since close).
 - Averages (`E.mapStats`): 1x funds only, weighted like the tiles.
@@ -178,3 +178,17 @@ See CHANGES-6.4.0.md. `E.looksEnglish` (other scripts, foreign vs English functi
 Translate web answer), `E.gdeltParse` (GDELT artlist JSON, non-English only, `seendate` YYYYMMDDTHHMMSSZ),
 `E.searchName` (company name without Inc/Corp/Ltd). Translation queue: one ask at a time, 1.2 s apart; on-device
 first, then the web translator; three failures in a row pause it 2 minutes.
+
+## 5D and flat days (6.6)
+
+"5D" compares with the close 5 sessions before the session whose price is shown (`E.ref5`). On a weekend, a
+holiday or before the open, the price shown is the last completed session's close, so that session doesn't count
+as one of the five: on a Saturday, 5D runs from the close five sessions before Friday. Crypto trades every day and
+keeps calendar days. A change that rounds to 0.00% is flat: a grey tile, counted as flat, never as up.
+
+## Which news lines pop up (6.6)
+
+`E.newsTier` sorts each matched headline into important or routine. Routine: insider and ownership forms (3, 4,
+4/A, 144), proxies, 6-K, 10-Q, 10-K, 11-K, SD; 8-Ks whose only items are 5.07, 7.01, 8.01 or 9.01; and lines about
+conferences, webcasts, results dates, regular dividends and annual meetings. Everything else is important. Only
+important lines pop up by default (Settings → Notifications → "Which headlines pop up"); every line still shows in the list.

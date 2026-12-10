@@ -176,6 +176,21 @@ check(sent.ntfy.length > 0, "a phone alert went out");
 check(sent.ntfy.every(b => !/AAA|BBB|\$|\d{2,}/.test(b)), "phone alerts carry no tickers or prices");
 await shot("2-alert");
 
+// 6.6: "Mute AAA's dip alerts today" leaves the price alerts you set yourself ringing
+const pops = () => page.evaluate(() => store.get("ntLog", []).filter(l => !l.held && l.kind === "price").length);
+await page.evaluate(() => { const b = document.querySelector('#banner [data-snz="day"]'); if (b && bannerSyms.includes("AAA")) b.click(); else snooze(["AAA"], "day"); });
+check(await page.evaluate(() => snoozed("AAA")), "AAA's dip alerts are muted from the alert banner");
+const pops0 = await pops(), ntfy0 = sent.ntfy.length;
+px.AAA = +(pc * 0.89).toFixed(2); await advance(60000);
+check(await pops() - pops0 === 1 && /reached your .* price alert/.test(await page.locator("#log-body").innerText()), "with AAA muted, its price alert still pops up once (" + (await pops() - pops0) + ")");
+check(sent.ntfy.length - ntfy0 === 1 && /1 price alert/.test(sent.ntfy[sent.ntfy.length - 1]), "and reaches the phone as a price alert (" + sent.ntfy.slice(ntfy0).join(" | ") + ")");
+// 6.6: quiet hours with "Price alerts too" keep the phone quiet as well
+await page.evaluate(() => { ntSet("qOn", true); ntSet("qFrom", "00:00"); ntSet("qTo", "23:59"); ntSet("qAll", true); notify.lastPhone = 0; });
+const ntfy1 = sent.ntfy.length; px.BBB = +(pcOf("BBB") * 0.95).toFixed(2); await advance(60000);
+check(/BBB/.test(await page.locator("#log-body").innerText()) && sent.ntfy.length === ntfy1, "in quiet hours a BBB dip alert is logged but no phone alert goes out");
+await page.evaluate(() => { ntSet("qOn", false); ntSet("qAll", false); delete settings.snooze.AAA; saveSettings(); });
+px.AAA = +(pc * 0.91).toFixed(2); delete px.BBB; await advance(30000);
+
 // first only Finnhub goes down: the Twelve Data backup keeps the watchlist covered, so no alarm
 finnhubDown = true;
 await advance(4 * 60e3, 10000);
@@ -191,6 +206,18 @@ await advance(4 * 60e3, 10000);
 check(await page.locator("#blind.show").count() === 0, "the banner clears when prices return");
 check(sent.ntfy.slice(before2).some(b => /watching again/.test(b)), "the recovery was announced");
 check(sent.hc > 0, "Healthchecks was pinged");
+// 6.6 (J2, J4): a Wi-Fi blip trips Finnhub's breaker once, the status says so, and the "online" event recovers at once
+for (let i = 0; i < 30 && await page.evaluate(() => busy); i++) await advance(2000, 1000);   // let a refresh already under way finish first, so the blip starts a fresh one
+finnhubDown = true; await page.evaluate(() => { fhBreaker = {fails:0, openUntil:0, trips:0}; schedule(true); });
+await advance(30000, 2000);
+const br = await page.evaluate(() => ({open:E.breakerOpen(fhBreaker, Date.now()), trips:fhBreaker.trips, h4:(renderStatus(), document.querySelector("#statusPop h4").textContent)}));
+check(br.open && br.trips === 1, `one burst of failed calls is one trip of the breaker (${br.trips})`);
+check(!/Data is live/.test(br.h4) && /Finnhub paused until/.test(br.h4), "while Finnhub is paused the status doesn't say Data is live (" + br.h4 + ")");
+finnhubDown = false; const fhQ0 = quoteCalls.AAA || 0, lu0 = await page.evaluate(() => lastUpdate);
+await page.evaluate(() => window.dispatchEvent(new Event("online")));
+await advance(15000, 1000);
+const rec = await page.evaluate(() => ({open:fhBreaker.openUntil, lu:lastUpdate, log:logBuf.some(l => /back online after \d+ s \(network back\)/.test(l))}));
+check(rec.open === 0 && rec.lu > lu0 && (quoteCalls.AAA || 0) > fhQ0 && rec.log, `back online: the pause is cleared and prices refresh within seconds (${JSON.stringify({open:rec.open, lu:rec.lu - lu0, q:(quoteCalls.AAA || 0) - fhQ0, log:rec.log})})`);
 
 // a rejected Finnhub key is shown at the top, with a way to fix it, and clears once the key works
 finnhubBadKey = true; await page.evaluate(() => { fhBreaker = {fails:0, openUntil:0, trips:0}; schedule(true); });   // the outage above left Finnhub paused; start clean
@@ -205,6 +232,18 @@ for (const tab of ["general","holdings","alerts","funds","markets","layout","bac
   if (tab === "alerts" || tab === "backup") await shot("tab-" + tab);
 }
 check(/Copy from MW/.test(await page.evaluate(() => { openSheet("backup"); return document.getElementById("shBody").innerText; })), "Backup offers to copy the live MW setup");
+// 6.6: a backup "with settings" carries the preferences too, and Restore waits for something new in the box
+check(await page.evaluate(() => document.getElementById("bRestore").disabled && /Choose a backup file/.test(document.getElementById("bPick").textContent)), "Restore stays off until the box holds another setup; a backup file can be chosen");
+const keep = await page.evaluate(() => JSON.stringify({nt:settings.nt, tz:settings.tz, cvd:settings.cvd, wireOff:settings.wireOff}));
+const bText = await page.evaluate(() => { settings.nt = Object.assign({}, settings.nt, {qOn:true, qFrom:"11:00", qTo:"11:30"}); settings.tz = "America/Denver"; settings.cvd = true; settings.wireOff = {gnw:1};
+  openSheet("backup"); const k = document.getElementById("bKeys"); k.checked = true; k.dispatchEvent(new Event("change")); return document.getElementById("bTxt").value; });
+await page.evaluate(() => { settings.nt = {}; delete settings.tz; settings.cvd = false; settings.wireOff = {}; openSheet("backup"); });
+await page.locator("#bTxt").fill(bText);
+check(await page.evaluate(() => !document.getElementById("bRestore").disabled), "pasting a backup turns Restore on");
+page.once("dialog", d => d.accept());
+await page.locator("#bRestore").click(); await advance(1000, 250);
+check(await page.evaluate(() => settings.nt.qOn === true && settings.nt.qFrom === "11:00" && settings.tz === "America/Denver" && settings.cvd === true && document.documentElement.dataset.cvd === "1" && settings.wireOff.gnw === 1), "restoring a backup with settings brings back quiet hours, time zone, colors and news sources");
+await page.evaluate(k => { const o = JSON.parse(k); ["nt","tz","cvd","wireOff"].forEach(x => { if (o[x] === undefined) delete settings[x]; else settings[x] = o[x]; }); saveSettings(); applyCvd(); renderAll(); openSheet("backup"); }, keep);
 await page.evaluate(() => closeSheet());
 await page.keyboard.press(","); await advance(500, 250);
 check(await page.evaluate(() => document.querySelector("#tabs button.on").dataset.tab) === "backup", "Settings reopens on the tab used last");
@@ -676,9 +715,9 @@ console.log("Per-share dollars and the 6.0 screen (6.0)");
   await p7.goto(BASE); await adv(30000);
   // what's new: once, after the update
   const wn = await p7.locator("#whatsnew").innerText();
-  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.4/.test(wn) && /English/.test(wn), "after the update, one card says what is new in 6.4");
+  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.6/.test(wn) && /Notifications/.test(wn), "after the update, one card says what is new in 6.6");
   await p7.locator('#whatsnew .btn[data-wn="ok"]').click(); await adv(300, 100);
-  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "6.4.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
+  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "6.6.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
   await adv(9 * 60e3, 5000);   // price history loads at 8 a minute
   // dollars for one share, next to the percent
   check(await pill(hA + " .ps") === pair("AAA") && await p7.locator(hA + " .ps .dchg.up").count() === 1, "a holding shows the day's change for one share in dollars, then in percent (" + await pill(hA + " .ps") + ")");
@@ -1041,7 +1080,7 @@ console.log("Arrange sections and Market pulse (6.3)");
     btc: document.querySelector('#pulse-body .pulse-x:not([data-chart])').innerText.replace(/\s+/g, " "), wide: document.getElementById("pulse-body").scrollWidth <= document.getElementById("pulse-body").clientWidth + 1}));
   check(pv.rows === 6 && pv.xs === 6 && pv.dots === 11, `the pulse shows 6 pairs, 6 cross-asset tiles and 11 sector marks (${pv.rows}, ${pv.xs}, ${pv.dots})`);
   check(/^\+\d+$/.test(pv.score) && /risk-on/i.test(pv.lbl) && /leading/.test(pv.v), `a risk-on day reads as risk-on: ${pv.score} ${pv.lbl} · ${pv.v}`);
-  const pxDp = s => (+(pcOf(s) * (1 + PDP[s] / 100)).toFixed(2) / pcOf(s) - 1) * 100, chipsToday = E.fmtPct(E.pulseRel(pxDp("SMH"), pxDp("SPY")), 2);
+  const pxDp = s => (+(pcOf(s) * (1 + PDP[s] / 100)).toFixed(2) / pcOf(s) - 1) * 100, chipsToday = E.fmtPct(E.pulseRel(pxDp("SMH"), pxDp("SPY")), 1);
   check(pv.chips.includes(chipsToday), `Chips vs S&P shows how SMH did against SPY (${chipsToday}): ${pv.chips}`);
   check(pv.up === 7, `breadth counts the sectors up today (${pv.up} of 11)`);
   check(/\$61,234\.50/.test(pv.btc) && /\+\$1,234\.50 \+2\.06%/.test(pv.btc), "bitcoin shows its price, then dollars and percent: " + pv.btc);
@@ -1455,7 +1494,7 @@ console.log("Game plan (6.3)");
     await p.goto(BASE); await adv(12000);
     check(await p.locator("#plan-sec").count() === 1 && /^game plan$/i.test(await p.locator("#plan-sec .sec-t").innerText()), "Game plan is a section with its own header");
     check(await p.locator("#plan-sec.collapsed").count() === 1, "Game plan starts closed the first time");
-    check(/FOMC decision in 2 d \d+ h/.test(await p.locator("#plan-sum").innerText()), "the closed header still counts down to the next big event: " + (await p.locator("#plan-sum").innerText()));
+    check(/FOMC decision in 2d \d+h/.test(await p.locator("#plan-sum").innerText()), "the closed header still counts down to the next big event: " + (await p.locator("#plan-sum").innerText()));
     await adv(60000, 5000);
     check(barsCalls(st).length === 0, "closed: not one bars call to Alpaca (" + barsCalls(st).length + ")");
     const layoutNames = await p.evaluate(() => layoutOrder().map(k => SEC_NAMES[k]));
@@ -1469,7 +1508,7 @@ console.log("Game plan (6.3)");
     check(nb.filter(c => c.tf === "1Day").length === 1 && nb.filter(c => c.tf === "5Min").length === 1, "one call each, not one per ticker");
     // next up
     const cards = await p.locator("#pl-cards .pl-nx").allInnerTexts();
-    check(cards.length >= 3 && /FOMC decision/.test(cards[0]) && /2 d \d+ h/.test(cards[0]), "the first card is the Fed with a live countdown: " + cards[0].replace(/\n+/g, " | "));
+    check(cards.length >= 3 && /FOMC decision/.test(cards[0]) && /2d \d+h/.test(cards[0]), "the first card is the Fed with a live countdown: " + cards[0].replace(/\n+/g, " | "));
     check(await p.locator("#pl-cards .pl-nx.fed").count() >= 1, "Fed cards stand out");
     check(/CPI/.test(cards.join("|")) && /Quad witching/.test(cards.join("|")), "CPI and quad witching are next up too");
     check(/Dec 9/.test(cards[0]) && /1:00 PM CST/.test(cards[0]), "the 2:00 PM ET decision shows in your time zone: 1:00 PM CST");
@@ -1556,7 +1595,7 @@ console.log("Game plan (6.3)");
     const sum = await p.locator("#plan-sum").innerText();
     check(/FOMC decision/.test(sum) && /today 1:00 PM|in \d+ min/.test(sum) || /FOMC decision/.test(sum), "the header names the Fed's decision on its day: " + sum);
     check(await p.locator("#pl-cards .pl-nx.fed.today").count() === 1 && /TODAY/.test(await p.locator("#pl-cards .pl-nx.fed.today").innerText()), "the Fed card carries a TODAY badge");
-    check(/4\d min/.test(await p.locator("#pl-cards .pl-nx").first().innerText()), "and counts down in minutes: " + (await p.locator("#pl-cards .pl-nx").first().innerText()).replace(/\n+/g, " | "));
+    check(/4\dm\b/.test(await p.locator("#pl-cards .pl-nx").first().innerText()), "and counts down in minutes: " + (await p.locator("#pl-cards .pl-nx").first().innerText()).replace(/\n+/g, " | "));
     check(await p.locator("#pl-list .pl-er.fed.today").count() === 1 && await p.locator("#pl-list .pl-dh.today").count() === 1, "the list marks the day and the Fed row");
     check(await p.locator("#pl-tl .pl-nowm").count() === 1 && await p.locator("#pl-tl .pl-pin.fed").count() === 1 && await p.locator("#pl-tl .pl-sg").count() === 7, "the day's bar has a now marker and the FOMC pin");
     await shotPlan(p, "plan-4-event-day", 440);
@@ -1600,6 +1639,212 @@ console.log("Game plan (6.3)");
 /* ===== PLAN HARNESS END ===== */
 
 // (spacer)
+
+/* ---------- 6.6: data correctness and reliability (made-up tickers and prices) ---------- */
+console.log("Data correctness and reliability (6.6)");
+{
+  const mkCtx = async (t0, settingsObj, cfgObj, init) => {
+    const ctx = await browser.newContext({viewport:{width:420, height:900}, timezoneId:"America/Chicago"});
+    const p = await ctx.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message)); p.on("console", m => { if (m.type() === "error" && !/Failed to load resource|sentry/i.test(m.text())) errs.push(m.text()); });
+    await p.addInitScript(([st, cf]) => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify(st)); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0")); localStorage.setItem("mwlab_cfg", JSON.stringify(cf)); }, [settingsObj, cfgObj]);
+    if (init) await p.addInitScript(init);
+    let t = t0; await p.clock.install({time:t});
+    const adv = async (ms, step = 1000) => { for (let i = 0; i < ms; i += step) { t += step; simNow = t; await p.clock.runFor(step); await p.waitForTimeout(20); } };
+    simNow = t; Object.keys(px).forEach(k => delete px[k]);
+    return {ctx, p, errs, adv};
+  };
+
+  // J3: browser storage full for the "already fired" list: the alert still fires once, not every few seconds, and MW says so
+  {
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-05T15:30:00Z"), {key:"test", refresh:60, sound:"off"},
+      {holdings:[], fixed:[], watch:[{sym:"AAA", dayDrop:3, levels:[]}]},
+      () => { const set = Storage.prototype.setItem;
+        set.call(localStorage, "mwlab_fired", JSON.stringify({day:"2026-11-05", ids:{}, log:[], unseen:0}));   // an older copy that a failed write would leave behind
+        Storage.prototype.setItem = function (k, v){ if (k === "mwlab_fired") throw new DOMException("The quota has been exceeded.", "QuotaExceededError"); return set.call(this, k, v); }; });
+    await p.goto(BASE); await adv(5000);
+    await p.evaluate(() => { const orig = notify; window.__nIds = []; notify = (list, T) => { window.__nIds.push(...list.map(a => a.id)); return orig(list, T); }; });
+    px.AAA = +(pcOf("AAA") * 0.95).toFixed(2); await p.evaluate(() => schedule(true));
+    await adv(20000);
+    for (let i = 0; i < 3; i++) { await p.evaluate(() => checkAlerts()); await adv(5000); }
+    const r = await p.evaluate(() => ({ids:window.__nIds, log:firedToday().log.length, full:document.getElementById("storeFull").classList.contains("show"), txt:document.getElementById("storeFull").textContent, ds:dataState().why}));
+    check(r.ids.length >= 1 && new Set(r.ids).size === r.ids.length && r.log === r.ids.length, `with storage full an alert pops up once, not again and again (${r.ids.join(", ")}; ${r.log} log line(s))`);
+    check(r.full && /Storage is full: changes aren't being saved/.test(r.txt) && r.ds === "Browser storage is full", "a lasting line says storage is full");
+    await p.evaluate(() => openSheet("diag")); await adv(300, 100);
+    check(/Storage used\s*\d+ KB/.test(await p.locator("#shBody").innerText()), "Diagnostics shows the storage used");
+    check(errs.length === 0, "no page errors with storage full" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close(); delete px.AAA;
+  }
+
+  // J4: in pre-market, fast prices that stop turn the pill amber, and an old pre-market trade shows its time
+  {
+    let alpFail = true;
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-05T13:00:00Z"), {key:"test", alpKey:"test-key-id", alpSec:"test-secret", refresh:60, sound:"off"},
+      {holdings:[], fixed:[], watch:[{sym:"AAA", dayDrop:3, levels:[]}]});
+    await p.route(/https:\/\/data\.alpaca\.markets\/.*/, route => alpFail ? route.fulfill({status:500, body:"error"}) : route.fulfill({json:{}}));
+    await p.goto(BASE); await adv(20000);
+    const pill = await p.evaluate(() => ({cls:document.getElementById("mkt").className, why:dataState().why}));
+    check(/\bstale\b/.test(pill.cls) && /Pre-market\/after-hours prices stopped/.test(pill.why), "pre-market with fast prices failing: the pill turns amber and says why (" + pill.why + ")");
+    // 4:12 New York is 3:12 on this Chicago clock
+    const tag = await p.evaluate(() => { extq.AAA = {p:quotes.AAA.c * 1.01, t:etMs(etNow().date, 252), ph:"pre"}; renderAll(); const el = document.querySelector("#wl-body .xt"); return el ? {t:el.textContent, c:el.className, tip:el.title} : null; });
+    check(tag && tag.t === "Pre 3:12" && /stale/.test(tag.c) && /Last pre-market trade 3h 48m ago on IEX/.test(tag.tip), "an old pre-market trade shows its time (" + (tag && tag.t) + ")");
+    check(errs.length === 0, "no page errors in the pre-market checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close();
+  }
+
+  // J5 and J6 on a Saturday: 5D is 5 sessions before Friday's close; a flat sector is grey and counts as flat
+  {
+    const sat = Date.parse("2026-11-07T17:00:00Z");
+    const {ctx, p, errs, adv} = await mkCtx(sat, {key:"test", tdKey:"test", refresh:60, sound:"off", period:"1D"}, {holdings:[], fixed:[], watch:[{sym:"AAA"}]});
+    px.XLK = +(pcOf("XLK") * 1.01).toFixed(2);
+    await p.goto(BASE); await adv(150000, 2000);
+    const t6 = await p.evaluate(() => { const g = s => document.querySelector(`#mk-body .tile[data-tile="${s}"]`);
+      const probe = document.createElement("div"); probe.style.background = "var(--surface-2)"; document.body.appendChild(probe); const want = getComputedStyle(probe).backgroundColor; probe.remove();
+      return {xlk:g("XLK") && g("XLK").style.background, xlu:g("XLU") && g("XLU").style.background, xluC:g("XLU") && getComputedStyle(g("XLU")).backgroundColor, want, br:(document.querySelector("#mk-body .breadth") || {}).textContent || ""}; });
+    check(/color-mix/.test(t6.xlk) && t6.xlu === "var(--surface-2)" && t6.xluC === t6.want, "a flat (0.00%) sector tile is grey, a moving one is tinted");
+    check(/^1 up · 0 down · 10 flat/.test(t6.br.trim()), "the breadth line counts flat sectors as flat (" + t6.br.trim().slice(0, 40) + ")");
+    await p.evaluate(() => { settings.period = "5D"; saveSettings(); renderAll(); });
+    const bars = dailyBars("SPY", "2026-11-07"), want5 = E.fmtPct((pcOf("SPY") / +bars[5].close - 1) * 100, 1);
+    const got5 = await p.locator('#mk-body .idx [data-tile="SPY"] b').innerText();
+    check(got5 === want5 && bars[5].datetime === "2026-10-30", `on a Saturday 5D runs from 5 sessions before Friday (SPY ${got5}, expected ${want5})`);
+    check(errs.length === 0, "no page errors on the Saturday checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close(); delete px.XLK;
+  }
+
+  // J7: GitHub slow to publish: after 3 tries MW tries again by itself; offline it never clears the offline copy
+  {
+    const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-07T17:00:00Z"), {key:"test", refresh:60, sound:"off"}, {holdings:[], fixed:[], watch:[{sym:"AAA"}]});
+    let offline = false; const reloads = [];
+    await p.route(/\/market-widget\/lab\/version\.json.*/, route => offline ? route.abort() : route.fulfill({json:{widget:"6.9.9"}}));
+    await p.route(/\/market-widget\/lab\/.*/, route => offline ? route.abort() : route.fallback());
+    p.on("framenavigated", f => { if (f === p.mainFrame() && /[?&]v=6\.9\.9/.test(f.url())) reloads.push(f.url()); });
+    await p.goto(BASE); await adv(8000);
+    await p.evaluate(() => reloadForUpdate()); await p.waitForLoadState("load");
+    for (let i = 0; i < 3; i++) { await adv(62000, 2000); await p.waitForLoadState("load"); }
+    const n3 = reloads.length;
+    await adv(25 * 60e3, 10000); await p.waitForLoadState("load");
+    check(n3 === 3 && reloads.length >= 4, `after 3 tries and 25 minutes a 4th reload happens by itself (${n3}, then ${reloads.length})`);
+    await adv(5000);
+    await p.evaluate(async () => { await caches.open("mwlab-shell-harness"); sessionStorage.removeItem("mwlab_updTry"); });
+    const n4 = reloads.length; offline = true;
+    await p.evaluate(() => reloadForUpdate()); await adv(15000);
+    const keys = await p.evaluate(async () => await caches.keys());
+    check(keys.includes("mwlab-shell-harness") && reloads.length === n4, "offline, an update keeps the offline copy and doesn't reload");
+    check(errs.length === 0, "no page errors in the update checks" + (errs.length ? ": " + [...new Set(errs)].slice(0, 4).join(" | ") : ""));
+    await ctx.close();
+  }
+}
+
+/* ---------- 6.6 polish: the session name in the clock, readable colours on "Match Windows", visible keyboard focus,
+   gentler tile colours in dark, fast prices at once, and a map that rests when hidden (made-up tickers and prices) ---------- */
+console.log("Polish: clock, colours, focus, speed (6.6)");
+{
+  const mkC = async (iso, scheme, width = 420) => {
+    const ctx = await browser.newContext({viewport:{width, height:900}, timezoneId:"America/Chicago", colorScheme:scheme});
+    const p = await ctx.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message)); p.on("console", m => { if (m.type() === "error" && !/Failed to load resource|sentry/i.test(m.text())) errs.push(m.text()); });
+    const S = {t:Date.parse(iso), t0:Date.parse(iso), own:[], big:0};
+    await p.route(/https:\/\/data\.alpaca\.markets\/.*/, route => {
+      const u = new URL(route.request().url()), syms = (u.searchParams.get("symbols") || "").split(",").filter(Boolean);
+      if (u.pathname.includes("/crypto/")) return route.fulfill({json:u.pathname.endsWith("snapshots") ? {snapshots:{}} : {bars:{}}});
+      if (u.pathname.endsWith("snapshots")) { if (syms.includes("AAA")) S.own.push(S.t - S.t0); else if (syms.length >= 50) S.big++;   // MW's own fast prices ask for the watchlist's AAA; the map asks for 100 funds at a time
+        const day = new Date(S.t).toISOString().slice(0, 10);
+        return route.fulfill({json:Object.fromEntries(syms.map(s => { const c = priceOf(s), pc = pcOf(s);
+          return [s, {latestTrade:{t:new Date(S.t - 1500).toISOString(), p:c, s:100}, dailyBar:{t:day + "T05:00:00Z", o:pc, h:Math.max(pc, c), l:Math.min(pc, c), c, v:1e5, vw:c}, prevDailyBar:{t:"2026-11-04T05:00:00Z", o:pc, h:pc, l:pc, c:pc, v:1e5}}]; }))}); }
+      if (u.pathname.endsWith("bars")) return route.fulfill({json:{bars:{}, next_page_token:null}});
+      return route.fulfill({json:{}});
+    });
+    await p.route(/https:\/\/data\.alpaca\.markets\/v1beta1\/news.*/, route => route.fulfill({json:{news:[]}}));
+    await p.addInitScript(() => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify({key:"test", alpKey:"test-key-id", alpSec:"test-secret", refresh:60, sound:"off"})); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0"));
+      localStorage.setItem("mwlab_cfg", JSON.stringify({holdings:[{sym:"AAA", shares:10, acct:"Taxable"}], fixed:[], watch:[{sym:"AAA", levels:[], dayDrop:3}, {sym:"BBB", levels:[], dayDrop:3}, {sym:"CCC", levels:[], dayDrop:3}]})); });
+    await p.clock.install({time:S.t});
+    const adv = async (ms, step = 1000) => { for (let t = 0; t < ms; t += step) { S.t += step; simNow = S.t; await p.clock.runFor(step); await p.waitForTimeout(25); } };
+    simNow = S.t; Object.keys(px).forEach(k => delete px[k]);
+    return {ctx, p, errs, S, adv};
+  };
+  const shot66 = async (p, name) => { if (SHOTS) await p.screenshot({path: path.join(SHOTS, name + ".png"), fullPage:true}); };
+  const mktTxt = p => p.evaluate(() => document.getElementById("mkt").lastElementChild.textContent);
+
+  // pre-market, on a light Windows desktop with the default "Match Windows" theme
+  const A = await mkC("2026-11-05T13:18:00Z", "light");   // 8:18 AM New York, a Thursday
+  px.XLK = +(pcOf("XLK") * 0.97).toFixed(2); px.XLE = +(pcOf("XLE") * 1.03).toFixed(2);   // a −3% and a +3% sector
+  await A.p.goto(BASE); await A.adv(900, 100);
+  check(A.S.own.length >= 1 && A.S.own[0] <= 1000, `with Alpaca keys the first fast prices are asked for within a second of launch (${A.S.own[0]} ms)`);
+  await A.adv(8000);
+  const preLong = await mktTxt(A.p);
+  check(preLong === "Pre-market · opens in 1h 12m", "before the open the clock names the session: " + preLong);
+  const tbH = async w => { await A.p.setViewportSize({width:w, height:900}); await A.adv(1000, 250); return A.p.evaluate(() => { const tb = document.getElementById("titlebar"), m = document.getElementById("mkt"); renderPill(); return {h:tb.offsetHeight, fits:tb.scrollWidth <= tb.clientWidth + 1, one:m.getClientRects().length === 1 && m.offsetHeight < 40, txt:m.lastElementChild.textContent}; }); };
+  const w900 = await tbH(900), w440 = await tbH(440), w380 = await tbH(380), w330 = await tbH(330);
+  check(w440.h === w900.h && w380.h === w900.h && w440.fits && w380.fits && w440.one && w380.one, `the title bar stays on one line at 440 px and 380 px ("${w380.txt}")`);
+  check(/^Pre · \d/.test(w330.txt), "a narrow window gets the short form: " + w330.txt);
+  await A.p.setViewportSize({width:420, height:900}); await A.adv(500, 250);
+  const names = await A.p.evaluate(() => { const at = iso => { const t = Date.parse(iso), mc = E.marketClock(t, {}); return [clockText(mc, t, false), clockText(mc, t, true)]; };
+    return {sat: at("2026-11-07T17:00:00Z"), night: at("2026-11-05T02:00:00Z"), open: at("2026-11-05T15:30:00Z"), hol: at("2026-11-26T15:00:00Z")}; });
+  check(names.sat[0] === "Weekend · opens Mon 8:30 AM" && names.sat[1] === "Weekend · Mon", "on a weekend it says when the market opens next: " + names.sat.join(" | "));
+  check(names.night[0] === "Closed · opens in 12h 30m" && names.open[0] === "Open · 5h 30m left" && names.open[1] === "5h 30m left" && /^Holiday · opens /.test(names.hol[0]), "closed, open and holiday read the same way: " + [names.night[0], names.open[0], names.hol[0]].join(" | "));
+  // colours on the default theme in light
+  const col = await A.p.evaluate(() => { const mk = (c, tag = "i") => { const e = document.createElement(tag); e.className = c; document.body.appendChild(e); const v = getComputedStyle(e).color; e.remove(); return v; };
+    const cs = getComputedStyle(document.documentElement), tok = k => cs.getPropertyValue(k).trim();
+    return {theme: document.documentElement.dataset.theme, wire: mk("nw-b b-wire"), filing: mk("nw-b b-filing"), macro: mk("nw-b b-macro"), intl: mk("nw-b b-intl"), tr: mk("nw-tr", "span"), up: tok("--up"), warn: tok("--warn"), down: tok("--down"), span: tok("--heat-span")}; });
+  check(col.theme === "auto" && col.wire === "rgb(26, 95, 214)" && col.filing === "rgb(138, 82, 0)" && col.macro === "rgb(108, 43, 217)" && col.intl === "rgb(11, 122, 104)" && col.tr === "rgb(11, 122, 104)", "on a light Windows desktop the News source badges use the dark-on-light colours (" + col.wire + ")");
+  check(col.up === "#0b7a43" && col.warn === "#8a5200" && col.down === "#d93025" && col.span === "62", "and the light greens and ambers are the stronger ones");
+  await shot66(A.p, "66-premarket-auto-light");
+  // keyboard focus
+  await A.p.keyboard.press("Tab");
+  const foc = await A.p.evaluate(() => { const out = {}; const see = (k, sel) => { const e = document.querySelector(sel); if (!e){ out[k] = "missing"; return; } e.focus(); const s = getComputedStyle(e); out[k] = s.outlineStyle + " " + s.outlineWidth; };
+    see("tile", "#mk-body .tile"); see("eye", ".eye"); document.getElementById("bMore").click(); see("menu", "#menu button"); return out; });
+  await A.p.keyboard.press("Escape"); await A.adv(300, 100);
+  check(foc.tile === "solid 2px" && foc.menu === "solid 2px" && foc.eye !== "missing" && !/^none/.test(foc.eye), "the keyboard's place shows on a sector tile, a menu item and the eye button: " + JSON.stringify(foc));
+  await A.p.evaluate(() => document.querySelector('[data-row="w:BBB"]').focus());
+  await A.p.keyboard.press("Backspace"); await A.adv(300, 100);
+  check(await A.p.evaluate(() => cfg.watch.length === 3 && cfg.watch.some(w => w.sym === "BBB")), "a stray Backspace on a watchlist row removes nothing");
+  await A.p.evaluate(() => document.querySelector('[data-row="w:BBB"]').focus());
+  await A.p.keyboard.press("Delete"); await A.adv(300, 100);
+  check(await A.p.evaluate(() => !cfg.watch.some(w => w.sym === "BBB") && document.querySelectorAll("#wl-body .wundo").length === 1), "Delete still takes the row off, with Undo");
+  // toasts: announced, and long ones stay long enough to read
+  await A.p.evaluate(() => toast("A made-up message that is long enough to need more than two seconds to read in full"));
+  await A.adv(3000, 500);
+  const t1 = await A.p.evaluate(() => { const t = document.getElementById("toast"); return {on:t.classList.contains("show"), role:t.getAttribute("role"), live:t.getAttribute("aria-live")}; });
+  await A.adv(4000, 500);
+  check(t1.on && t1.role === "status" && t1.live === "polite" && await A.p.evaluate(() => !document.getElementById("toast").classList.contains("show")), "a long toast stays up past 3 s, goes by 7 s, and is announced to a screen reader");
+  await A.p.evaluate(() => toast("Short one")); await A.adv(2500, 500);
+  check(await A.p.evaluate(() => !document.getElementById("toast").classList.contains("show")), "a short toast still goes after about 2 s");
+  // sector tiles: the colour is capped lower in dark, and the ticker on a tile is full strength
+  const mixOf = () => A.p.evaluate(() => { const g = s => { const e = document.querySelector(`#mk-body .tile[data-tile="${s}"]`), m = /(\d+)%/.exec(e.style.background); return m ? +m[1] : null; };
+    const t = document.querySelector("#mk-body .tile .t"), s = getComputedStyle(t); return {dn: g("XLK"), up: g("XLE"), op: s.opacity, tc: s.color, fg2: (e => { e.style.color = "var(--fg-2)"; document.body.appendChild(e); const v = getComputedStyle(e).color; e.remove(); return v; })(document.createElement("i"))}; });
+  const mixL = await mixOf();
+  await A.p.evaluate(() => { settings.theme = "dark"; document.documentElement.dataset.theme = "dark"; renderAll(); }); await A.adv(500, 250);
+  const mixD = await mixOf(), dkDown = await A.p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--down").trim());
+  check(mixL.dn === 80 && mixL.up === 80 && mixD.dn === 50 && mixD.up === 50, `a ±3% sector tile mixes ${mixD.dn}% colour in dark (${mixL.dn}% in light), so the text stays readable`);
+  check(mixD.op === "1" && mixD.tc === mixD.fg2 && dkDown === "#ff6b6b", "the ticker on a tile is full strength, and the dark red is the brighter one");
+  await shot66(A.p, "66-tiles-dark");
+  // the map rests while the window is hidden
+  await A.p.keyboard.press("m"); await A.adv(4000, 500);
+  const big0 = A.S.big;
+  await A.p.evaluate(() => { Object.defineProperty(document, "hidden", {configurable:true, get:() => true}); });
+  await A.adv(90000, 5000);
+  const bigHid = A.S.big - big0;
+  await A.p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); }); await A.adv(20000, 1000);
+  check(big0 >= 2 && bigHid === 0 && A.S.big > big0, `the open Market map stops scanning while MW is hidden (${bigHid} calls in 90 s) and picks up again when it is back (${A.S.big - big0})`);
+  check(A.errs.length === 0, "no page errors in the 6.6 polish checks" + (A.errs.length ? ": " + A.errs.slice(0, 3).join(" | ") : ""));
+  await A.ctx.close();
+
+  // after hours
+  const B = await mkC("2026-11-05T22:10:00Z", "dark");   // 5:10 PM New York
+  await B.p.goto(BASE); await B.adv(8000);
+  const ahLong = await mktTxt(B.p);
+  check(ahLong === "After hours · to 7:00 PM", "after the close the clock says how long after-hours trading runs (shown in this PC's time zone): " + ahLong);
+  await B.p.setViewportSize({width:330, height:900}); await B.adv(1000, 250);
+  const ahShort = await B.p.evaluate(() => { renderPill(); return document.getElementById("mkt").lastElementChild.textContent; });
+  check(ahShort === "AH · to 7:00 PM", "and its short form starts with AH: " + ahShort);
+  await B.p.setViewportSize({width:420, height:900}); await B.adv(500, 250);
+  await shot66(B.p, "66-afterhours-dark");
+  check(B.errs.length === 0, "no page errors after hours" + (B.errs.length ? ": " + B.errs.slice(0, 3).join(" | ") : ""));
+  await B.ctx.close();
+  Object.keys(px).forEach(k => delete px[k]);
+}
 
 /* ---------- 6.4: headlines in English, and the world press on your stocks (made-up companies and texts) ---------- */
 console.log("Translation and world press (6.4)");
@@ -1718,6 +1963,13 @@ The change in total nonfarm payroll employment for September was revised down by
   await pE.evaluate(() => { ntSet("qOn", false); ntSet("newsMute", "AAA"); const now = Date.now(); wirePing([{id:"q2", h:"Example news for a muted ticker", url:"https://example.com/q2", t:now, seen:now, src:"Example", syms:["AAA"], w:"gnw"}]); });
   await adv(500, 250);
   check((await EC()).notes.length === n0, "a ticker on the never-pop-up list stays quiet");
+  // 6.6: routine filings stay in the list; a material 8-K pops up
+  await pE.evaluate(() => { ntSet("newsMute", ""); const now = Date.now(); wirePing([{id:"f4", h:"AAA filed 4: insider trade", url:"https://example.com/f4", t:now, seen:now, src:"SEC", syms:["AAA"], w:"sec", form:"4", sum:""}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0, "a Form 4 insider-trade line doesn't pop up");
+  await pE.evaluate(() => { const now = Date.now(); wirePing([{id:"k8", h:"AAA filed 8-K: results", url:"https://example.com/k8", t:now, seen:now, src:"SEC", syms:["AAA"], w:"sec", form:"8-K", sum:"Item 2.02 Results of Operations and Financial Condition; Item 9.01 Financial Statements and Exhibits"}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0 + 1, "an 8-K with results (Item 2.02) pops up");
   await pE.evaluate(() => closeSheet());
   check(errsE.length === 0, "no page errors in the economic results checks" + (errsE.length ? ": " + [...new Set(errsE)].slice(0, 4).join(" | ") : ""));
   await ctxE.close();

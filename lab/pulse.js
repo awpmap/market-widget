@@ -56,9 +56,11 @@ function pq(sym){
   if (a && a.c > 0 && (a.at || 0) >= b.at) return a;
   return {c:b.c, pc:b.pc, dp: b.pc > 0 ? (b.c / b.pc - 1) * 100 : b.dp, at:b.at, src:b.src || "finnhub"};
 }
-/* completed daily closes, oldest first: Alpaca's bars when we have them, else MW's own daily history */
+/* completed daily closes, oldest first: Alpaca's bars when we have them, else MW's own daily history.
+   6.6: up to the session before the one the price shown belongs to (on a weekend or before the open, the last
+   completed close is the price itself, so it isn't a base too); the coin trades every day and keeps today's rule */
 function closes(sym){
-  const today = etNow().date, a = PS.bars.c && PS.bars.c[sym];
+  const today = sym === BTC ? etNow().date : E.lastSessionDate(Date.now()), a = PS.bars.c && PS.bars.c[sym];
   if (Array.isArray(a) && a.length) return a.filter(x => x[0] < today);
   const m = typeof barsMem !== "undefined" && barsMem[sym];
   if (Array.isArray(m) && m.length) return m.filter(x => x[0] < today).slice(0, 60).reverse().map(x => [x[0], x[4]]);
@@ -174,7 +176,7 @@ function body(m){
       <p class="pulse-v">${S.score == null ? "Not enough prices yet for a reading." : esc(S.verdict.replace(/^[^:]+: /, "").replace(/^./, c => c.toUpperCase()))}${dayWord() === "today" ? "" : ` <span class="muted">(market closed: the last session's moves)</span>`}</p>
     </div>`;
   const pr = P.pairs.map(p => { const x = m.pairs[p.k], T = PAIR_TXT[p.k];
-    return `<button class="pulse-r" data-chart="${p.a}" data-pk="${p.k}" data-tip="${esc(T.tip + " Click for the " + p.a + " chart.")}"><span class="pulse-n"><b>${esc(T.name)}</b><small>${p.a} / ${p.b}</small></span>${pct(x.today)}${pct(x.r5, 1)}${pct(x.r20, 1)}${line(x.line)}</button>`; }).join("");
+    return `<button class="pulse-r" data-chart="${p.a}" data-pk="${p.k}" data-tip="${esc(T.tip + " Click for the " + p.a + " chart.")}"><span class="pulse-n"><b>${esc(T.name)}</b><small>${p.a} / ${p.b}</small></span>${pct(x.today, 1)}${pct(x.r5, 1)}${pct(x.r20, 1)}${line(x.line)}</button>`; }).join("");
   const lead = `<div class="pulse-k"><span>Leadership</span><span data-tip="How the first fund did against the second ${day}, in percent">1D</span><span data-tip="Over 5 sessions, today counting as one">5D</span><span data-tip="Over 20 sessions, about a month">20D</span><span class="pulse-spk" data-tip="The ratio of the two over the last 20 sessions: rising means the first fund is leading">20 days</span></div>${pr}`;
   const xs = P.cross.map(x => { const c = m.cross[x.k], T = CROSS_TXT[x.k], q = c.q, btc = x.sym === BTC, tk = btc ? "BTC" : x.sym;
     const usd = q && q.pc > 0 ? q.c - q.pc : null, tip = T.tip + (c.r5 != null ? " Over 5 sessions: " + fmtPct(c.r5, 1) + "." : "") + (btc ? "" : " Click for the chart.");

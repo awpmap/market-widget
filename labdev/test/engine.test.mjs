@@ -183,6 +183,12 @@ test("near-level heads-up", () => {
   assert.equal(E.evaluate(w, baseCtx(Q({c:141.5}), {levels}), {}).alerts[0].kind, "near");
   assert.equal(E.evaluate(w, baseCtx(Q({c:145}), {levels}), {}).alerts.length, 0);
 });
+test("near-level distance is the fall still needed, as a share of today's price", () => {
+  const levels = [{L:90, name:"$90"}];
+  const a = E.evaluate({sym:"ABC", near:35}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near");
+  assert.equal(a.length, 1); assert.match(a[0].msg, /\(31\.8%\) above your \$90 price alert/);
+  assert.equal(E.evaluate({sym:"ABC", near:30}, baseCtx(Q({c:132, pc:132}), {levels}), {}).alerts.filter(x => x.kind === "near").length, 0);
+});
 test("fast drop fires once, re-arms after a half bounce", () => {
   const w = {sym:"ABC", fastDrop:2, fastMins:15}, t0 = at("2026-11-05", "11:00");
   const ticks = [[t0 - 14*60e3, 100], [t0 - 10*60e3, 100.2], [t0 - 5*60e3, 99.5]];
@@ -242,11 +248,20 @@ test("bundle: further legs down need twice the last leg, at most 3", () => {
   r = E.bundle([it(97)], r.fired, t0 + 16*60e3, {});
   assert.equal(r.fresh.length, 0, "the second leg needs 4%");
 });
-test("bundle: pause, snooze and all-off suppress everything", () => {
+test("bundle: pause and all-off suppress everything; snooze keeps price alerts", () => {
   const t0 = at("2026-11-05", "11:00"), w = {sym:"ABC"}, items = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-L95", kind:"level", sym:"ABC", msg:"x"}]}];
   assert.equal(E.bundle(items, {}, t0, {paused:true}).fresh.length, 0);
   assert.equal(E.bundle(items, {}, t0, {allOff:true}).fresh.length, 0);
-  assert.equal(E.bundle(items, {}, t0, {snoozed:s => s === "ABC"}).fresh.length, 0);
+  const sz = E.bundle(items, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(sz.fresh.length, 1, "a muted ticker's own price alert still rings"); assert.equal(sz.fresh[0].kind, "level");
+  const red = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-red", kind:"red", sym:"ABC", msg:"r"}]}];
+  const rs = E.bundle(red, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(rs.fresh.length, 0, "dip alerts stay muted"); assert.equal(rs.fired.ids["ABC-red"], undefined, "a muted dip alert isn't used up");
+  const both = [{w, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[{id:"ABC-red", kind:"red", sym:"ABC", msg:"r"}, {id:"ABC-L95", kind:"level", sym:"ABC", msg:"x"}]}];
+  const bs = E.bundle(both, {}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(bs.fresh.length, 1); assert.doesNotMatch(bs.fresh[0].msg, /also/, "the muted dip rule doesn't ride along");
+  const legs = E.bundle([{w:{sym:"ABC", fastDrop:2}, ctx:baseCtx(Q({c:90}), {now:t0}), alerts:[]}], {lastBy:{ABC:{t:t0 - 16*60e3, px:100, legs:0}}}, t0, {snoozed:s => s === "ABC"});
+  assert.equal(legs.fresh.length, 0, "no further-leg alert while muted");
 });
 
 /* ---------------- tone ---------------- */
@@ -354,6 +369,11 @@ test("breaker opens after 3 failures and backs off", () => {
   s = E.breaker(s, false, t); assert.equal(E.breakerOpen(s, t + 30e3), true); assert.equal(E.breakerOpen(s, t + 61e3), false);
   s = E.breaker(s, true, t); assert.equal(s.fails, 0);
 });
+test("breaker: failures that arrive while it is already open don't count (6.6)", () => {
+  let s = null; const t = 1e12;
+  for (let i = 0; i < 6; i++) s = E.breaker(s, false, t);
+  assert.equal(s.trips, 1, "one burst of 6 in-flight failures is one trip"); assert.equal(E.breakerOpen(s, t + 61e3), false);
+});
 test("watching state goes blind after 10 minutes of poor coverage and recovers", () => {
   const t0 = at("2026-11-05", "11:00"), ses = {s:"open"}, low = {ok:1, total:5, pct:20}, good = {ok:5, total:5, pct:100};
   let st = E.watchState(null, low, t0, ses);
@@ -377,7 +397,28 @@ test("phone alerts carry no tickers or prices unless you ask for them", () => {
   const body = E.ntfyBody(list, false);
   assert.doesNotMatch(body, /ABC|\$|\d{2,}/);
   assert.match(E.ntfyBody(list, true), /ABC/);
-  assert.equal(E.ntfyBody(list, false, "MW Lab"), "MW Lab has a new alert. Open MW Lab for details.");
+  assert.equal(E.ntfyBody(list, false, "MW Lab"), "MW Lab: 1 dip alert");
+});
+test("phone alerts say how many price and dip alerts, nothing more", () => {
+  const list = [{sym:"ABC", kind:"level", msg:"ABC reached your $140 price alert"}, {sym:"ABC", kind:"red", msg:"ABC is down 4.1% today"}, {sym:"XYZ", kind:"red", msg:"XYZ is down 3.2% today"}];
+  const body = E.ntfyBody(list, false);
+  assert.equal(body, "MW: 1 price alert, 2 dip alerts");
+  assert.doesNotMatch(body, /ABC|XYZ|\$|\d{2,}/);
+  assert.equal(E.ntfyBody([{kind:"level"}, {kind:"level"}], false), "MW: 2 price alerts");
+  assert.equal(E.ntfyBody([{kind:"test", msg:"t"}], false, "MW Lab"), "MW Lab: 1 test alert");
+});
+test("news tiers: routine filings and conference lines don't pop up", () => {
+  assert.equal(E.newsTier({form:"4", h:"CCC filed 4: insider trade"}), "routine");
+  assert.equal(E.newsTier({form:"10-Q", h:"AAA filed 10-Q"}), "routine");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:"Item 7.01 Regulation FD Disclosure; Item 9.01 Financial Statements and Exhibits"}), "routine");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:"Item 2.02 Results of Operations; Item 9.01 Exhibits"}), "major");
+  assert.equal(E.newsTier({form:"8-K", h:"AAA filed 8-K", sum:""}), "major", "an 8-K with no items is major");
+  assert.equal(E.newsTier({h:"Alpha Test Inc. to present at a test conference"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test declares quarterly cash dividend"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test to report third quarter results on November 5"}), "routine");
+  assert.equal(E.newsTier({h:"Alpha Test cuts guidance"}), "major");
+  assert.equal(E.newsTier({form:"SC 13D", h:"AAA filed SC 13D: activist stake"}), "major");
+  assert.equal(E.newsTier(null), "major");
 });
 test("the engine file holds no personal data", async () => {
   const fs = await import("node:fs");
@@ -427,6 +468,24 @@ test("mergeQuote: newer trade sets the price; Finnhub's prev close, open, high a
   assert.equal(fresh.c, 103); assert.equal(fresh.h, 103.2);
   const nd = E.mergeQuote(fh, al, false);
   assert.equal(nd.c, 102); assert.equal(nd.pc, 94.9, "a new day starts from the new quote");
+});
+test("sameSession: a pre-market Finnhub quote is yesterday's session, so a 9:30 trade starts a fresh day (6.6)", () => {
+  const prev = {c:95, pc:100, h:101, l:94, o:99, dp:-5, t:at("2026-12-09", "16:00") / 1000, at:at("2026-12-10", "09:00"), src:"finnhub"};
+  const inc = {c:95.2, pc:95, o:95.1, h:95.3, l:95, t:at("2026-12-10", "09:30") / 1000 + 5, src:"alpaca"};
+  const now = at("2026-12-10", "09:30") + 6e3;
+  assert.equal(E.sameSession(prev, inc, now), false);
+  const m = E.mergeQuote(prev, inc, E.sameSession(prev, inc, now));
+  assert.equal(m.pc, 95); assert.ok(m.h <= 95.3); assert.ok(m.dp > 0);
+  const r = E.evaluate({sym:"ABC", dayDrop:3, hiDrop:4}, baseCtx(m, {now}), {});
+  assert.ok(!r.alerts.some(a => a.kind === "red" || a.kind === "hd"), "no false red-day or off-high alert");
+  const fh = {c:95.4, pc:95.05, o:95.1, h:95.6, l:94.9, t:at("2026-12-10", "09:31") / 1000, src:"finnhub"};
+  m.at = now;
+  assert.equal(E.sameSession(m, fh, now + 60e3), true);
+  const m2 = E.mergeQuote(m, fh, true);
+  assert.equal(m2.pc, 95.05, "Finnhub's previous close wins"); assert.equal(m2.h, 95.6, "and its high");
+  assert.equal(E.sameSession(null, inc, now), false);
+  assert.equal(E.sameSession({c:95, at:at("2026-12-10", "09:00")}, {c:96}, now), true, "no trade times: the day it was fetched");
+  assert.equal(E.sameSession({c:95, at:at("2026-12-09", "15:00")}, {c:96}, now), false);
 });
 test("fromSnapshot: regular, pre-market and after-hours trades", () => {
   const snap = (iso, p) => ({latestTrade:{p, t:iso}, dailyBar:{t:"2026-11-05T05:00:00Z", o:100, h:105, l:99, c:104}, prevDailyBar:{t:"2026-11-04T05:00:00Z", c:98}});
@@ -635,6 +694,17 @@ test("mapRefs: 5D, months and YTD from daily closes; today never counts", () => 
   assert.ok(r["1Y"][0] <= "2025-11-20");
   assert.deepEqual(E.mapRefs([], today), {});
 });
+test("ref5: 5D counts 5 sessions back from the session shown, also on a weekend (6.6)", () => {
+  const list = []; let d = "2026-11-30"; while (d <= "2026-12-11") { if (E.isTradingDay(d)) list.push([d, 100 + list.length]); d = E.addDays(d, 1); }
+  assert.equal(list.length, 10);
+  const shuffled = list.slice().reverse();
+  assert.deepEqual(E.ref5(shuffled, "2026-12-11"), ["2026-12-04", 104], "Friday's session: Friday is the price, not a base");
+  assert.deepEqual(E.ref5(list, "2026-12-14"), ["2026-12-07", 105]);
+  assert.deepEqual(E.ref5(list, E.lastSessionDate(at("2026-12-12", "11:00"))), ["2026-12-04", 104], "Saturday counts from Friday's session");
+  assert.equal(E.ref5(list.slice(0, 4), "2026-12-11"), null);
+  const r = E.mapRefs(list, "2026-12-12");
+  assert.deepEqual(r.tail, list.slice(-8)); assert.deepEqual(E.ref5(r.tail, "2026-12-11"), ["2026-12-04", 104]);
+});
 test("mapStats: leveraged and inverse funds stay out of the average and the best/worst", () => {
   const s = E.mapStats([{pct:-2, lev:1, w:3, sym:"A"}, {pct:1, lev:1, w:1, sym:"B"}, {pct:9, lev:-3, w:5, sym:"C"}, {pct:null, lev:1, w:1, sym:"D"}]);
   assert.ok(Math.abs(s.avg - (-6 + 1) / 4) < 1e-9); assert.equal(s.up, 2); assert.equal(s.down, 1); assert.equal(s.best.sym, "B"); assert.equal(s.worst.sym, "A");
@@ -737,4 +807,14 @@ test("newsPingOk: pop-ups only 4 am to the close ET on trading days (6.4.1)", ()
   assert.equal(ok(at("2026-11-28", 10, 0)), false, "Saturday");
   assert.equal(E.newsPingOk(at("2026-12-08", 2, 0), null, {overnight:true}), false, "overnight session");
   assert.equal(E.newsPingOk(at("2026-11-24", 10, 0), {at:at("2026-11-24", 9, 55), date:"2026-11-24", isOpen:false, holiday:"Surprise closure"}, {}), false, "surprise closure");
+});
+
+// 6.6: a release can't ship without its What's new card (the 6.5.0 card was never written)
+test("the What's new card matches the version (major.minor)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../../lab/app.js", import.meta.url), "utf8");
+  const m = src.match(/const WHATS_NEW = \{ver:"(\d+)\.(\d+)\.\d+"/);
+  assert.ok(m, "WHATS_NEW found");
+  const [maj, min] = E.VERSION.split(".");
+  assert.equal(`${m[1]}.${m[2]}`, `${maj}.${min}`);
 });
