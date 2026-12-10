@@ -519,7 +519,7 @@ console.log("Earnings, charts and alert repeat (4.5)");
   const pcA = pcOf("AAA");
   await p4.evaluate(L => { const w = cfg.watch.find(x => x.sym === "AAA"); w.levels = [L]; w.lvRepeat = "once"; saveCfg(); }, Math.round(pcA * 0.95));
   px.AAA = +(pcA * 0.94).toFixed(2); await adv(75000, 5000);
-  check(await p4.evaluate(() => /AAA reached/.test(firedToday().log.map(l => l.msg).join("|")) && cfg.watch.find(x => x.sym === "AAA").levels.length === 0), "a once-only price alert fires, then comes off the list");
+  check(await p4.evaluate(() => /AAA \$[\d.,]+, reached/.test(firedToday().log.map(l => l.msg).join("|")) && cfg.watch.find(x => x.sym === "AAA").levels.length === 0), "a once-only price alert fires, then comes off the list");
   // expired price alerts stay quiet and say so
   await p4.evaluate(L => { const w = cfg.watch.find(x => x.sym === "BBB"); w.levels = [L]; w.lvUntil = "2026-11-04"; saveCfg(); renderAll(); }, Math.round(pcOf("BBB") * 1.05));
   await adv(65000, 5000);
@@ -803,10 +803,10 @@ console.log("Per-share dollars and the 6.0 screen (6.0)");
   check((await p7.locator("#chPx").innerText()).replace(/\s+/g, " ").includes(pair("AAA")), "and the chart's header carries today's pair");
   await p7.keyboard.press("Escape"); await adv(300, 100);
   await p7.locator(hA + " [data-rclose]").click(); await adv(300, 100);
-  // an alert says the drop in dollars for one share
+  // an alert reads "AAA $126.72, down 4.0% ($5.28) today" (6.6.1: "$5.28 a share" read like a price)
   px.AAA = +(pcOf("AAA") * 0.96).toFixed(2); await adv(75000, 5000);
   const msgs = await p7.evaluate(() => firedToday().log.map(l => l.msg));
-  check(msgs.some(m => m.includes("AAA is down $" + (-dOf("AAA")).toFixed(2) + " a share (" + (-pOf("AAA")).toFixed(1) + "%) today")), "an alert gives the drop in dollars for one share, then percent (" + (msgs.find(m => /AAA/.test(m)) || "no AAA alert") + ")");
+  check(msgs.some(m => m.includes("AAA $" + px.AAA.toFixed(2) + ", down " + (-pOf("AAA")).toFixed(1) + "% ($" + (-dOf("AAA")).toFixed(2) + ") today")), "an alert reads price first, then the drop in percent with its dollars (" + (msgs.find(m => /AAA/.test(m)) || "no AAA alert") + ")");
   check(await pill(hA + " .ps") === pair("AAA") && await p7.locator(hA + " .v small.down").count() === 1, "and the row turns red with the new figures (" + await pill(hA + " .ps") + ")");
   // nothing is cut short: a price under $1, a four-digit price, a long note, and a window narrower than the app allows
   pcFix.PNY = 0.4821; px.PNY = 0.4659; pcFix.BIG = 7843.2; px.BIG = 7973.12;
