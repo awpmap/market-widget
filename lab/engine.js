@@ -309,7 +309,7 @@ E.evaluate = function (w, ctx, state) {
     const lv = ctx.levels.map(x => x.L), hit = ctx.levels.filter(x => px <= x.L);
     if (hit.length) { const deep = hit[hit.length - 1]; out.push({id:`${sym}-L${deep.L}${deep.tag || ""}`, also:hit.map(x => `${sym}-L${x.L}${x.tag || ""}`), kind:"level", sym, level:deep.L, msg:`${sym} reached your ${deep.name} price alert (now ${$(px)}${chg != null && chg < 0 ? `, down ${sh(chg)} today` : ""})${hit.length > 1 ? ` · through ${hit.length} alerts` : ""}${erTxt}`}); }
     const nx = ctx.levels.find(x => x.L < px);
-    if (nx && on(w, "nearOn", "near") && w.near && px <= nx.L * (1 + w.near/100)) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} is ${sh(px - nx.L)} (${((px/nx.L - 1)*100).toFixed(1)}%) above your ${nx.name} price alert`});
+    if (nx && on(w, "nearOn", "near") && w.near && (1 - nx.L/px)*100 <= w.near) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} is ${sh(px - nx.L)} (${((1 - nx.L/px)*100).toFixed(1)}%) above your ${nx.name} price alert`});   // the fall still needed, as a share of today's price
     void lv;
   }
   return {alerts:out, state:next};
@@ -328,10 +328,10 @@ E.bundle = function (items, fired, now, opts) {
   const fresh = [], logged = [];
   if (opts.paused || opts.allOff) return {fired:f, fresh, logged};
   items.forEach(it => {
-    const w = it.w, sym = it.ctx.sym; if (opts.snoozed && opts.snoozed(sym)) return;
-    const news = (it.alerts || []).filter(a => !f.ids[a.id]);
+    const w = it.w, sym = it.ctx.sym, sz = !!(opts.snoozed && opts.snoozed(sym));   // snooze/mute covers dip rules only: your own price alerts still ring
+    const news = (it.alerts || []).filter(a => !f.ids[a.id] && (!sz || a.kind === "level"));
     const lq = it.ctx.q, lb = f.lastBy[sym], legPct = (w.fastDrop || 2) * 2 ** ((lb && lb.legs) || 0);
-    if (!news.length && lb && lb.px && (lb.legs || 0) < 3 && now - lb.t >= E.BUNDLE_MS && it.ctx.alertOk && w.on !== false && lq && lq.c <= lb.px * (1 - legPct/100)) {
+    if (!sz && !news.length && lb && lb.px && (lb.legs || 0) < 3 && now - lb.t >= E.BUNDLE_MS && it.ctx.alertOk && w.on !== false && lq && lq.c <= lb.px * (1 - legPct/100)) {
       const n = (lb.legs || 0) + 1;
       news.push({id:`${sym}-leg-${n}`, kind:"fast", sym, leg:true, msg:`${sym} is down another ${((1 - lq.c/lb.px)*100).toFixed(1)}% since the ${opts.timeStr ? opts.timeStr(lb.t) : "last"} alert (${E.fmtPx(lb.px)} → ${E.fmtPx(lq.c)})`});
       lb.legs = n;
@@ -647,11 +647,16 @@ E.cfgDiff = function (a, b) {
   return `holdings ${x.h} → ${y.h}, funds and cash ${x.f} → ${y.f}, watchlist ${x.w} → ${y.w}`;
 };
 
-/* phone alert text: minimal by default (no tickers, prices or levels leave the PC) */
+/* phone alert text: minimal by default (no tickers, prices or levels leave the PC), only counts by kind:
+   "MW: 1 price alert, 2 dip alerts". Your own price alerts are kind "level"; every other rule is a dip alert. */
 E.ntfyBody = function (list, full, app) {
   if (full) return list.map(a => a.msg).join("\n");
-  const n = list.length, nm = app || "MW";
-  return n === 1 ? nm + " has a new alert. Open " + nm + " for details." : nm + " has " + n + " new alerts. Open " + nm + " for details.";
+  const nm = app || "MW", cnt = k => list.filter(k).length, pl = (n, w) => n + " " + w + (n === 1 ? "" : "s");
+  const lv = cnt(a => a.kind === "level"), ts = cnt(a => a.kind === "test"), dip = list.length - lv - ts, parts = [];
+  if (lv) parts.push(pl(lv, "price alert"));
+  if (dip) parts.push(pl(dip, "dip alert"));
+  if (ts) parts.push(pl(ts, "test alert"));
+  return nm + ": " + (parts.join(", ") || "new alert");
 };
 
 
@@ -1143,6 +1148,21 @@ E.SEC_FORMS = {"4":"insider trade", "3":"new insider", "144":"planned insider sa
 E.secItems = function (sum) {
   const out = []; String(sum || "").replace(/Item\s+(\d\.\d\d)/gi, (m, k) => { if (E.SEC_ITEMS[k] && k !== "9.01" && !out.includes(E.SEC_ITEMS[k])) out.push(E.SEC_ITEMS[k]); return m; });
   return out;
+};
+/* news pop-up tier (6.6): "routine" lines (insider trades, conference appearances, routine filings, 8-Ks that carry
+   only Reg FD / other events / exhibits / vote results) still show in News but don't pop up or beep; the rest is "major" */
+E.NEWS_ROUTINE_FORMS = ["3","4","4/A","144","SD","DEF 14A","6-K","10-Q","10-K","11-K"];
+E.NEWS_ROUTINE_8K = ["7.01","8.01","9.01","5.07"];
+E.NEWS_ROUTINE_RE = /\b(to (present|participate|host)|conference|fireside|webcast|to (report|announce) .{0,40}results on|declares (regular |quarterly )?(cash )?dividend|annual (general )?meeting)\b/i;
+E.newsTier = function (n) {
+  n = n || {};
+  const form = String(n.form || "").toUpperCase().trim();
+  if (E.NEWS_ROUTINE_FORMS.includes(form)) return "routine";
+  if (form === "8-K" || form === "8-K/A") {
+    const items = []; String(n.sum || "").replace(/Item\s+(\d\.\d\d)/gi, (m, k) => { items.push(k); return m; });
+    return items.length && items.every(k => E.NEWS_ROUTINE_8K.includes(k)) ? "routine" : "major";
+  }
+  return E.NEWS_ROUTINE_RE.test(String(n.h || "")) ? "routine" : "major";
 };
 E.urlKey = function (u) {
   try { const x = new URL(u); return (x.hostname.replace(/^www\./, "") + x.pathname.replace(/\/+$/, "")).toLowerCase(); } catch (e) { return String(u || "").toLowerCase(); }

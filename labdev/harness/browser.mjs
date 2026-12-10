@@ -176,6 +176,21 @@ check(sent.ntfy.length > 0, "a phone alert went out");
 check(sent.ntfy.every(b => !/AAA|BBB|\$|\d{2,}/.test(b)), "phone alerts carry no tickers or prices");
 await shot("2-alert");
 
+// 6.6: "Mute AAA's dip alerts today" leaves the price alerts you set yourself ringing
+const pops = () => page.evaluate(() => store.get("ntLog", []).filter(l => !l.held && l.kind === "price").length);
+await page.evaluate(() => { const b = document.querySelector('#banner [data-snz="day"]'); if (b && bannerSyms.includes("AAA")) b.click(); else snooze(["AAA"], "day"); });
+check(await page.evaluate(() => snoozed("AAA")), "AAA's dip alerts are muted from the alert banner");
+const pops0 = await pops(), ntfy0 = sent.ntfy.length;
+px.AAA = +(pc * 0.89).toFixed(2); await advance(60000);
+check(await pops() - pops0 === 1 && /reached your .* price alert/.test(await page.locator("#log-body").innerText()), "with AAA muted, its price alert still pops up once (" + (await pops() - pops0) + ")");
+check(sent.ntfy.length - ntfy0 === 1 && /1 price alert/.test(sent.ntfy[sent.ntfy.length - 1]), "and reaches the phone as a price alert (" + sent.ntfy.slice(ntfy0).join(" | ") + ")");
+// 6.6: quiet hours with "Price alerts too" keep the phone quiet as well
+await page.evaluate(() => { ntSet("qOn", true); ntSet("qFrom", "00:00"); ntSet("qTo", "23:59"); ntSet("qAll", true); notify.lastPhone = 0; });
+const ntfy1 = sent.ntfy.length; px.BBB = +(pcOf("BBB") * 0.95).toFixed(2); await advance(60000);
+check(/BBB/.test(await page.locator("#log-body").innerText()) && sent.ntfy.length === ntfy1, "in quiet hours a BBB dip alert is logged but no phone alert goes out");
+await page.evaluate(() => { ntSet("qOn", false); ntSet("qAll", false); delete settings.snooze.AAA; saveSettings(); });
+px.AAA = +(pc * 0.91).toFixed(2); delete px.BBB; await advance(30000);
+
 // first only Finnhub goes down: the Twelve Data backup keeps the watchlist covered, so no alarm
 finnhubDown = true;
 await advance(4 * 60e3, 10000);
@@ -216,6 +231,18 @@ for (const tab of ["general","holdings","alerts","funds","markets","layout","bac
   if (tab === "alerts" || tab === "backup") await shot("tab-" + tab);
 }
 check(/Copy from MW/.test(await page.evaluate(() => { openSheet("backup"); return document.getElementById("shBody").innerText; })), "Backup offers to copy the live MW setup");
+// 6.6: a backup "with settings" carries the preferences too, and Restore waits for something new in the box
+check(await page.evaluate(() => document.getElementById("bRestore").disabled && /Choose a backup file/.test(document.getElementById("bPick").textContent)), "Restore stays off until the box holds another setup; a backup file can be chosen");
+const keep = await page.evaluate(() => JSON.stringify({nt:settings.nt, tz:settings.tz, cvd:settings.cvd, wireOff:settings.wireOff}));
+const bText = await page.evaluate(() => { settings.nt = Object.assign({}, settings.nt, {qOn:true, qFrom:"11:00", qTo:"11:30"}); settings.tz = "America/Denver"; settings.cvd = true; settings.wireOff = {gnw:1};
+  openSheet("backup"); const k = document.getElementById("bKeys"); k.checked = true; k.dispatchEvent(new Event("change")); return document.getElementById("bTxt").value; });
+await page.evaluate(() => { settings.nt = {}; delete settings.tz; settings.cvd = false; settings.wireOff = {}; openSheet("backup"); });
+await page.locator("#bTxt").fill(bText);
+check(await page.evaluate(() => !document.getElementById("bRestore").disabled), "pasting a backup turns Restore on");
+page.once("dialog", d => d.accept());
+await page.locator("#bRestore").click(); await advance(1000, 250);
+check(await page.evaluate(() => settings.nt.qOn === true && settings.nt.qFrom === "11:00" && settings.tz === "America/Denver" && settings.cvd === true && document.documentElement.dataset.cvd === "1" && settings.wireOff.gnw === 1), "restoring a backup with settings brings back quiet hours, time zone, colors and news sources");
+await page.evaluate(k => { const o = JSON.parse(k); ["nt","tz","cvd","wireOff"].forEach(x => { if (o[x] === undefined) delete settings[x]; else settings[x] = o[x]; }); saveSettings(); applyCvd(); renderAll(); openSheet("backup"); }, keep);
 await page.evaluate(() => closeSheet());
 await page.keyboard.press(","); await advance(500, 250);
 check(await page.evaluate(() => document.querySelector("#tabs button.on").dataset.tab) === "backup", "Settings reopens on the tab used last");
@@ -1825,6 +1852,13 @@ The change in total nonfarm payroll employment for September was revised down by
   await pE.evaluate(() => { ntSet("qOn", false); ntSet("newsMute", "AAA"); const now = Date.now(); wirePing([{id:"q2", h:"Example news for a muted ticker", url:"https://example.com/q2", t:now, seen:now, src:"Example", syms:["AAA"], w:"gnw"}]); });
   await adv(500, 250);
   check((await EC()).notes.length === n0, "a ticker on the never-pop-up list stays quiet");
+  // 6.6: routine filings stay in the list; a material 8-K pops up
+  await pE.evaluate(() => { ntSet("newsMute", ""); const now = Date.now(); wirePing([{id:"f4", h:"AAA filed 4: insider trade", url:"https://example.com/f4", t:now, seen:now, src:"SEC", syms:["AAA"], w:"sec", form:"4", sum:""}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0, "a Form 4 insider-trade line doesn't pop up");
+  await pE.evaluate(() => { const now = Date.now(); wirePing([{id:"k8", h:"AAA filed 8-K: results", url:"https://example.com/k8", t:now, seen:now, src:"SEC", syms:["AAA"], w:"sec", form:"8-K", sum:"Item 2.02 Results of Operations and Financial Condition; Item 9.01 Financial Statements and Exhibits"}]); });
+  await adv(500, 250);
+  check((await EC()).notes.length === n0 + 1, "an 8-K with results (Item 2.02) pops up");
   await pE.evaluate(() => closeSheet());
   check(errsE.length === 0, "no page errors in the economic results checks" + (errsE.length ? ": " + [...new Set(errsE)].slice(0, 4).join(" | ") : ""));
   await ctxE.close();
