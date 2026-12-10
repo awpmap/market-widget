@@ -405,6 +405,8 @@ body.compact #log-sec, body.compact footer{display:none}
 .breadth{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--fg-2);margin:8px 0 0}
 .breadth .bar{flex:1;height:6px;border-radius:4px;background:var(--down);overflow:hidden}
 .breadth .bar i{display:block;height:100%;background:var(--up)}
+/* 7.0: up in green, down in red, flat in grey (a flat day read all red) */
+.breadth .bar{display:flex;background:var(--surface-2)} .breadth .bar i.dn{background:var(--down)}
 .note{font-size:10.5px;color:var(--muted);margin-top:6px}
 
 /* ============ watchlist ============ */
@@ -460,6 +462,7 @@ body.compact #log-sec, body.compact footer{display:none}
 @keyframes pulse{50%{opacity:.6}}
 #toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:20px;font-size:12px;transition:.2s;pointer-events:none;z-index:50;white-space:nowrap}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#toast{width:max-content;max-width:calc(100vw - 32px);white-space:normal;text-align:center}   /* 7.0: a long message wraps instead of running off a narrow window */
 .callout{background:color-mix(in srgb,var(--accent) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:var(--r);padding:12px;margin-bottom:10px;font-size:12.5px}
 .callout b{display:block;margin-bottom:4px}
 .btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;background:var(--surface-2);border:1px solid var(--line-2);font-size:12px;font-weight:600}
@@ -591,6 +594,9 @@ span.fx-dn,small.fx-dn{animation:fxDn 1.1s ease-out;border-radius:3px}
 .nt-sec h5{margin:0 0 8px;font:600 12.5px var(--font-d)}
 .nt-ck{display:inline-flex;gap:7px;align-items:center;font-weight:400;font-size:12px;margin:2px 14px 2px 0}
 .field .nt-ck,.nt-sec>.nt-ck{font-weight:400}
+/* 7.0: a box in a .field lost its flex layout to .field label{display:block}, and a long label squeezed its box: each box
+   now sits beside the first line of its label, at its own size */
+.field .nt-ck{display:flex;align-items:flex-start;gap:8px} .nt-ck input,.opts label input{flex:none}
 .nt-kinds{display:flex;flex-wrap:wrap;margin-top:6px;padding-left:2px}
 .nt-q{display:inline-flex;gap:6px;align-items:center;font-size:12px;margin:2px 0 6px}
 .nt-q input{width:auto;padding:3px 6px}
@@ -819,6 +825,7 @@ body.compact #nw-sec .sec-h{padding-top:8px;padding-bottom:8px}
 .mp-sum b{font-weight:600}
 .mp-br{display:inline-block;width:90px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--down) 70%,var(--surface-2));overflow:hidden;vertical-align:middle}
 .mp-br i{display:block;height:100%;background:var(--up)}
+.mp-br{display:inline-flex;background:var(--surface-2)} .mp-br i.dn{background:var(--down)}
 .mp-bw{font-size:11.5px;color:var(--fg-2);border-radius:6px;padding:1px 4px;margin:-1px -4px}
 @media (hover:hover){ .mp-bw:hover{background:var(--surface-2)} }
 .mp-body{flex:1;min-height:0;display:flex;gap:10px}
@@ -870,6 +877,8 @@ body.compact #nw-sec .sec-h{padding-top:8px;padding-bottom:8px}
 .pe .bar i{display:block;height:100%;border-radius:3px;background:var(--muted)}
 .pe .bar i.up{background:var(--up)} .pe .bar i.down{background:var(--down)}
 .pe > b{text-align:right;font-weight:600}
+/* 7.0: the font shorthand resets tabular-nums, so the figures set with it get their aligned digits back */
+.hero .val,.hero .chg,.kpi b,.hrow .v b,.hrow .v small,.idx .c b,.idx .c u,.tile .p,.tile .d,.md-p .px,.pe > b{font-variant-numeric:tabular-nums}
 @media (max-width:760px){
   .mp-body{position:relative}
   #mpDet{position:absolute;left:0;right:0;bottom:0;width:auto;max-height:62%;box-shadow:var(--shadow);z-index:5}
@@ -1022,7 +1031,7 @@ html.phone .menu kbd,html.phone #pal .phint{display:none}
 html.phone .pop{top:calc(52px + env(safe-area-inset-top))}
 html.phone #statusPop [data-act=refreshnow]{min-height:40px;justify-content:center;font-size:14px}
 html.phone main{padding-left:max(10px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right))}
-html.phone .sh-h{padding-top:env(safe-area-inset-top)} html.phone .sh-f{padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+html.phone .sh-f{padding-bottom:calc(10px + env(safe-area-inset-bottom))}
 html.phone #toast{bottom:calc(64px + env(safe-area-inset-bottom))}
 @media (max-width:380px){ html.phone .appname{font-size:0} }   /* the BETA chip keeps its own size */
 /* Home Screen app in a light theme: iOS draws white status-bar symbols (black-translucent), so only the strip under them is dark */
@@ -1086,6 +1095,51 @@ html.phone body:not([data-view="home"]) #banner small,html.phone body:not([data-
 /* a swipe never moves a section or a row (J10): no grips on the main screen; in Settings → Layout only ⠿ drags */
 html.phone .sec-grip,html.phone .wrow > .grip{display:none}
 html.phone .ly-row{touch-action:pan-y} html.phone .ly-row .grip{touch-action:none;width:44px;height:40px;margin:-8px -6px -8px 0;font-size:18px}
+/* Settings as a phone sheet (J11): one row of tabs to swipe, readable labels and help, each rule's explanation under it */
+html.phone .tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding:0 6px;gap:0;-webkit-mask-image:linear-gradient(90deg,transparent,#000 12px,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(90deg,transparent,#000 12px,#000 calc(100% - 28px),transparent)}
+html.phone .tabs::-webkit-scrollbar{display:none}
+html.phone .tabs button{flex:none;padding:13px 12px 11px;font-size:14.5px}
+html.phone .sh-h{min-height:52px;padding:calc(6px + env(safe-area-inset-top)) 6px 6px 16px} html.phone .sh-h b{font-size:17px}
+html.phone .sh-b{padding:16px 16px calc(24px + env(safe-area-inset-bottom));overscroll-behavior:contain}
+html.phone .field{margin-bottom:18px} html.phone .field label{font-size:14.5px} html.phone .field p{font-size:13px;line-height:1.45}
+html.phone .nt-sec h5{font:600 12px var(--font);text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin-bottom:10px}
+html.phone .opts > span{white-space:nowrap} html.phone .opts input[type=number]{width:56px}
+.rl-tip{display:none}
+html.phone .opts label{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 8px;align-items:start}   /* the box, its words beside it, and the explanation under the words */
+html.phone .rl-tip{display:block;grid-column:2;font-size:12px;font-weight:400;color:var(--muted);margin-top:2px}
+/* the chart and a fund's details as sheets from the bottom; the chart fills the screen sideways (J12) */
+@keyframes shUp{from{transform:translateY(100%)}}
+html.phone #map{padding:calc(8px + env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left))}
+html.phone #mpDet{position:fixed;left:0;right:0;bottom:0;width:auto;max-height:72dvh;border-radius:18px 18px 0 0;border-width:1px 0 0;padding:24px 16px calc(14px + env(safe-area-inset-bottom));box-shadow:0 -12px 32px rgba(0,0,0,.35);animation:shUp .24s cubic-bezier(.2,.8,.2,1)}
+html.phone #mpDet::before{content:"";position:absolute;top:8px;left:50%;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line-2)}
+html.phone .mp-bar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -10px;padding:0 10px} html.phone .mp-bar > *{flex:none}
+html.phone #chart{padding:0;align-items:flex-end}
+html.phone .chwin{width:100%;border-radius:18px 18px 0 0;max-height:calc(100dvh - env(safe-area-inset-top) - 8px);padding:16px 14px calc(10px + env(safe-area-inset-bottom));animation:shUp .24s cubic-bezier(.2,.8,.2,1)}
+html.phone #chBox{height:min(54dvh,460px)}
+/* sideways: the symbol, price, ranges and ✕ share the top row, and the plot takes all the height the other rows leave */
+@media (orientation:landscape){
+  html.phone .chwin{height:100dvh;max-height:100dvh;border-radius:0;padding:8px max(14px,env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-rows:auto auto minmax(0,1fr) auto auto;gap:4px 12px;align-items:center}
+  html.phone .ch-h{display:contents}
+  html.phone #chSym{grid-area:1/1} html.phone #chPx{grid-area:1/2} html.phone #chRange{grid-area:1/3} html.phone #chX{grid-area:1/4}
+  html.phone #chHover{grid-area:2/1/3/-1}
+  html.phone #chBox{grid-area:3/1/4/-1;height:auto;min-height:0;align-self:stretch}
+  html.phone #chLeg{grid-area:4/1/5/-1} html.phone #chNote{grid-area:5/1/6/-1;min-height:0} html.phone #chNote:empty{display:none}
+}
+@media (prefers-reduced-motion:reduce){ html.phone #mpDet,html.phone .chwin{animation:none} }
+/* readable figures and thumb-sized targets (J13) */
+html.phone .hrow > .s .tk,html.phone .wrow > .s .tk,html.phone .hrow .v b,html.phone .wrow > .v{font-size:15px}
+html.phone .hrow .ps .px{font-size:14px} html.phone .dchg,html.phone .hrow .v small{font-size:12.5px} html.phone .dchg{padding:3px 7px}
+html.phone .hrow .s small,html.phone .wmeta,html.phone .legend,html.phone .flow-l,html.phone .breadth,html.phone .grp-h{font-size:12.5px} html.phone .hhead{font-size:10.5px}
+html.phone .hrow{padding:10px 2px} html.phone .seg button{font-size:13px;padding:7px 11px} html.phone .perseg button{padding:7px 0}
+html.phone .wmeta .r .vsb{display:none}
+html.phone #toast{font-size:14px;padding:10px 16px;border-radius:14px}
+html.phone .wacts{gap:8px} html.phone .wacts .rbtn{min-height:38px;padding:8px 12px;font-size:13.5px;border-radius:10px;background:var(--surface)}
+html.phone .wacts .mv{flex-basis:100%;display:flex;gap:8px;margin-top:4px;padding-top:8px;border-top:1px dashed var(--line)} html.phone .wacts .mv .wrm{margin-left:auto;color:var(--down)}
+/* small controls answer a tap that lands near them (.lnk is left out: it also sits inline in help text) */
+html.phone :is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,#mkt,#chRange button,#chLeg button,label.sw){position:relative}
+html.phone :is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,#mkt,#chRange button,#chLeg button,label.sw)::after{content:"";position:absolute;inset:var(--slop,-10px)}
+html.phone .nw-tk,html.phone #chRange button{--slop:-12px -2px}
+html.phone #chLeg{gap:8px} html.phone #chLeg button{font-size:12px;padding:6px 10px;--slop:-4px}   /* the legend wraps: half its 8 px gap each way, so two chips' areas never overlap */
 </style>
 </head>
 <body>

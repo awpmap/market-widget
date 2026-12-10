@@ -136,6 +136,16 @@ const offC = await hdrOff();
 await page.evaluate(() => { settings.compact = false; renderAll(); setArrange(true); }); await advance(500, 100);
 const offA = await hdrOff();
 await page.evaluate(() => setArrange(false)); await advance(500, 100);
+// J11: in Settings, each checkbox sits beside the first line of its label, at its own size
+check(await page.evaluate(() => { openSheet("notif"); const b = document.getElementById("sNtfyFull"), l = b.closest("label"), t = [...l.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+  const r = document.createRange(); r.selectNodeContents(t); const ok = Math.abs(b.getBoundingClientRect().top - r.getClientRects()[0].top) <= 3; closeSheet(); return ok; }), "desktop: a Notifications checkbox lines up with the first line of its label");
+check(await page.evaluate(() => { openSheet("alerts"); const w = [...document.querySelectorAll("#shBody .opts label input[type=checkbox]")].map(x => x.getBoundingClientRect().width); closeSheet(); return w.length > 5 && w.every(x => x === w[0]); }), "desktop: every rule checkbox in Settings → Watchlist keeps its size");
+// J13: aligned digits, a grey flat breadth bar, a long toast that wraps
+check(await page.evaluate(() => ["#pf-body .hero .val", "#pf-body .hrow .v b"].every(q => getComputedStyle(document.querySelector(q)).fontVariantNumeric === "tabular-nums")), "desktop: the total and position values use aligned digits");
+check(await page.evaluate(() => { const b = document.querySelector("#mk-body .breadth .bar"), dn = b && b.querySelector("i.dn"); const probe = document.createElement("i"); probe.style.background = "var(--surface-2)"; b.appendChild(probe); const want = getComputedStyle(probe).backgroundColor; probe.remove();
+  return !!dn && dn.style.width === "0%" && getComputedStyle(b).backgroundColor === want; }), "desktop: on a flat day the breadth bar is grey, not red");
+check(await page.evaluate(() => { toast("x ".repeat(150)); const r = document.getElementById("toast").getBoundingClientRect(); return r.width <= innerWidth - 32 && r.left >= 15; }), "desktop: a long toast wraps inside the window");
+await advance(6000, 1000);
 check(offC.length === 2 && offA.length === 2 && [...offC, ...offA].every(d => d >= 0 && d <= 2), "desktop: Compact and Arrange headers sit inside their cards (" + [...offC, ...offA].map(d => d.toFixed(1)).join(", ") + ")");
 const cashNames = await page.locator("#pf-body .grp-h[data-grp=__cash] + .grp-rows .hrow .s").evaluateAll(els => els.map(e => e.firstChild.textContent.trim()));
 check(cashNames.join("|") === "Cash (Taxable)|Cash (Roth)", "cash rows keep their names from Settings (" + cashNames.join(", ") + ")");
@@ -2094,6 +2104,50 @@ The change in total nonfarm payroll employment for September was revised down by
   check(!sG.length && !sW.length, "phone: every field in Settings → General and Watchlist is at least 16 px" + (sG.length + sW.length ? " (" + [...sG, ...sW].join(", ") + ")" : ""));
   check(await pA.evaluate(() => { const i = document.getElementById("wAddSym"); return i.getAttribute("autocapitalize") === "characters" && i.getAttribute("enterkeyhint") === "go"; }), "phone: Add a ticker opens the keyboard in capitals");
   check(await pA.evaluate(() => { openSheet("alerts"); const n = [...document.querySelectorAll('#shBody input[type="number"]')]; closeSheet(); return n.length > 0 && n.every(x => x.inputMode === "decimal"); }), "phone: rule numbers bring up the number keypad");
+  // J11: Settings as a phone sheet
+  check(await pA.evaluate(() => { openSheet("general"); const t = document.getElementById("tabs"), r = t.getBoundingClientRect(); return r.height <= 60 && t.scrollWidth > t.clientWidth; }), "phone: Settings' tabs are one row to swipe");
+  await pA.evaluate(() => showTab("diag")); await A.settle(800);
+  check(await pA.evaluate(() => { const t = document.getElementById("tabs").getBoundingClientRect(), b = document.querySelector('#tabs [data-tab="diag"]').getBoundingClientRect(); return b.left >= t.left - 1 && b.right <= t.right + 1; }), "phone: the open tab slides into view (Diagnostics)");
+  await pA.evaluate(() => showTab("alerts")); await A.settle(300);
+  check(await pA.evaluate(() => document.querySelectorAll("#shBody .rl-tip").length >= 5 && [...document.querySelectorAll("#shBody .rl-tip")].some(x => x.getClientRects().length) && getComputedStyle(document.querySelector("#shBody .field label")).fontSize === "14.5px"), "phone: each rule's explanation shows under it, and labels are 14.5 px");
+  await pA.evaluate(() => closeSheet());
+  // J13: readable figures and an open row's thumb-sized actions
+  await tap(A, '#tabbar [data-view="portfolio"]');
+  check(await pA.evaluate(() => getComputedStyle(document.querySelector("#pf-body .hrow .v b")).fontSize === "15px"), "phone: position values are 15 px");
+  await tap(A, '#tabbar [data-view="watch"]');
+  if (!(await pA.locator('#wl-body [data-wrm="AAA"]').count())) await tap(A, '#wl-body [data-row="w:AAA"] .s');
+  check(await pA.evaluate(() => { const bs = [...document.querySelectorAll('#wl-body [data-row="w:AAA"] .wacts .rbtn')], rm = document.querySelector('#wl-body [data-wrm="AAA"]'), first = bs[0];
+    return bs.length >= 6 && bs.every(b => b.getBoundingClientRect().height >= 38) && !!rm.closest(".mv") && rm.getBoundingClientRect().top >= first.getBoundingClientRect().bottom; }), "phone: an open row's actions are 38 px buttons, with ⤒ ↑ ↓ and Remove on their own row");
+  // 02-T4: in each small control's 44 x 44 box (and just inside its own edges), a point of its own tap area never goes to a neighbour's grown area
+  const CONTROL = "button,a,input,select,textarea,label,[role=button],[data-row],[data-act]";
+  const stolen = async () => pA.evaluate(C => { const out = [];
+    document.querySelectorAll(":is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,#mkt,#chRange button,#chLeg button,label.sw)").forEach(t => {
+      const r = t.getBoundingClientRect(); if (!r.width || !t.getClientRects().length) return;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2, a = getComputedStyle(t, "::after"), px = v => -parseFloat(v) || 0;
+      const bar = document.elementFromPoint(cx, cy), under = bar && bar.closest("#titlebar,#tabbar,#subnav"); if (under && !under.contains(t)) return;   // scrolled under a bar: it can't be tapped
+      const area = {l:r.left - px(a.left), r:r.right + px(a.right), t:r.top - px(a.top), b:r.bottom + px(a.bottom)};   // the target's own tap area
+      for (const x of [cx - 21, r.left + 1, cx, r.right - 1, cx + 21]) for (const y of [cy - 21, cy, cy + 21]){ if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || x < area.l || x > area.r || y < area.t || y > area.b) continue;
+        const h = document.elementFromPoint(x, y); if (!h || t === h || t.contains(h) || h.contains(t)) continue;
+        const c = h.closest(C); if (!c || c.contains(t)) continue;
+        const b = c.getBoundingClientRect(); if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) continue;   // that control's own box: it is really there
+        const own = x >= r.left && x <= r.right && y >= r.top && y <= r.bottom, ca = getComputedStyle(c, "::after");
+        if (!own && ca.content !== "none" && x >= b.left - px(ca.left) && x <= b.right + px(ca.right) && y >= b.top - px(ca.top) && y <= b.bottom + px(ca.bottom)) continue;   // the gap between two controls: both areas reach it, either may answer
+        out.push((t.className || t.id || t.tagName) + " → " + (c.className || c.id || c.tagName)); } });
+    return [...new Set(out)]; }, CONTROL);
+  const st1 = await stolen(); await tap(A, '#tabbar [data-view="home"]'); const st2 = await stolen();
+  await pA.evaluate(() => openChart("AAA")); await A.settle(2500); const st3 = await stolen();
+  check(![...st1, ...st2, ...st3].length, "phone: no grown tap area answers for a neighbour" + ([...st1, ...st2, ...st3].length ? " (" + [...st1, ...st2, ...st3].slice(0, 4).join("; ") + ")" : ""));
+  // J12: the chart is a sheet from the bottom, and the crosshair lets go
+  check(await pA.evaluate(() => { const r = document.querySelector(".chwin").getBoundingClientRect(); return Math.abs(r.width - innerWidth) <= 1 && Math.abs(r.bottom - innerHeight) <= 1; }), "phone: the chart opens as a full-width sheet from the bottom");
+  await pA.evaluate(() => { window.__clr = 0; const f = chObj.clearCrosshairPosition.bind(chObj); chObj.clearCrosshairPosition = () => { window.__clr++; return f(); }; });
+  { const b = await pA.evaluate(() => { const r = document.getElementById("chBox").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+    const cdp0 = await A.c.newCDPSession(pA); await cdp0.send("Input.dispatchTouchEvent", {type:"touchStart", touchPoints:[{x:b[0], y:b[1], id:1}]}); await cdp0.send("Input.dispatchTouchEvent", {type:"touchEnd", touchPoints:[]}); await A.settle(300); }
+  check(await pA.evaluate(() => window.__clr) === 1, "phone: lifting the finger lets the chart's crosshair go");
+  await pA.evaluate(() => closeChart()); await A.settle(300);
+  await pA.evaluate(() => openMap()); await A.adv(3000);
+  await pA.locator("#mpGrid .mt").first().tap(); await A.settle(800);
+  check(await pA.evaluate(() => { const d = document.getElementById("mpDet"), r = d.getBoundingClientRect(); return !d.classList.contains("hide") && getComputedStyle(d).position === "fixed" && Math.abs(r.bottom - innerHeight) <= 1; }), "phone: a fund's details on the map open as a sheet from the bottom");
+  await pA.evaluate(() => closeMap()); await A.settle(300);
   // J10: Settings → Layout: a swipe scrolls, only ⠿ moves a row
   await pA.evaluate(() => openSheet("layout")); await A.settle(300);
   const cdp = await A.c.newCDPSession(pA);
@@ -2133,6 +2187,8 @@ The change in total nonfarm payroll employment for September was revised down by
   /* ---------- sideways, 844 x 390 ---------- */
   const L = await phonePage(844, 390, {wait:10000});
   check(await L.p.evaluate(() => { const r = document.getElementById("tabbar").getBoundingClientRect(); return wideCols() === 0 && Math.round(r.left) === 0 && Math.abs(r.width - 64) <= 2; }), "phone (sideways): one column and a 64 px rail on the left");
+  await L.p.evaluate(() => openChart("AAA")); await L.settle(2500);
+  check(await L.p.evaluate(() => document.getElementById("chBox").getBoundingClientRect().height >= 270), "phone (sideways): the chart fills the screen");
   await L.c.close();
 }
 /* ===== PHONE HARNESS END ===== */
