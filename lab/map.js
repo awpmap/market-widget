@@ -141,6 +141,7 @@ async function mapLoadRefs(){
   mapPaint();
 }
 async function mapTick(force){
+  if (document.hidden && !force) return;   // nobody is looking: no scan (it refreshes when the window is back)
   if (MAP.busy) return; MAP.busy = true;
   try{
     const now = Date.now(), ses = session().s;
@@ -158,7 +159,7 @@ async function mapTick(force){
 }
 function mapSchedule(){
   clearTimeout(MAP.timer); if (!MAP.open) return;
-  const s = session().s, ms = alpOn() ? (s === "open" || s === "ext" ? 15e3 : 30e3) : 3e3;
+  const s = session().s, ms = document.hidden ? 60e3 : alpOn() ? (s === "open" || s === "ext" ? 15e3 : 30e3) : 3e3;   // hidden: the map rests, and only looks once a minute whether it is back on screen
   MAP.timer = setTimeout(async () => { try{ await mapTick(); }catch(e){ mwLog("warn", "market map: " + e.message); } mapSchedule(); }, ms);
 }
 

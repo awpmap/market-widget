@@ -1041,7 +1041,7 @@ console.log("Arrange sections and Market pulse (6.3)");
     btc: document.querySelector('#pulse-body .pulse-x:not([data-chart])').innerText.replace(/\s+/g, " "), wide: document.getElementById("pulse-body").scrollWidth <= document.getElementById("pulse-body").clientWidth + 1}));
   check(pv.rows === 6 && pv.xs === 6 && pv.dots === 11, `the pulse shows 6 pairs, 6 cross-asset tiles and 11 sector marks (${pv.rows}, ${pv.xs}, ${pv.dots})`);
   check(/^\+\d+$/.test(pv.score) && /risk-on/i.test(pv.lbl) && /leading/.test(pv.v), `a risk-on day reads as risk-on: ${pv.score} ${pv.lbl} · ${pv.v}`);
-  const pxDp = s => (+(pcOf(s) * (1 + PDP[s] / 100)).toFixed(2) / pcOf(s) - 1) * 100, chipsToday = E.fmtPct(E.pulseRel(pxDp("SMH"), pxDp("SPY")), 2);
+  const pxDp = s => (+(pcOf(s) * (1 + PDP[s] / 100)).toFixed(2) / pcOf(s) - 1) * 100, chipsToday = E.fmtPct(E.pulseRel(pxDp("SMH"), pxDp("SPY")), 1);
   check(pv.chips.includes(chipsToday), `Chips vs S&P shows how SMH did against SPY (${chipsToday}): ${pv.chips}`);
   check(pv.up === 7, `breadth counts the sectors up today (${pv.up} of 11)`);
   check(/\$61,234\.50/.test(pv.btc) && /\+\$1,234\.50 \+2\.06%/.test(pv.btc), "bitcoin shows its price, then dollars and percent: " + pv.btc);
@@ -1455,7 +1455,7 @@ console.log("Game plan (6.3)");
     await p.goto(BASE); await adv(12000);
     check(await p.locator("#plan-sec").count() === 1 && /^game plan$/i.test(await p.locator("#plan-sec .sec-t").innerText()), "Game plan is a section with its own header");
     check(await p.locator("#plan-sec.collapsed").count() === 1, "Game plan starts closed the first time");
-    check(/FOMC decision in 2 d \d+ h/.test(await p.locator("#plan-sum").innerText()), "the closed header still counts down to the next big event: " + (await p.locator("#plan-sum").innerText()));
+    check(/FOMC decision in 2d \d+h/.test(await p.locator("#plan-sum").innerText()), "the closed header still counts down to the next big event: " + (await p.locator("#plan-sum").innerText()));
     await adv(60000, 5000);
     check(barsCalls(st).length === 0, "closed: not one bars call to Alpaca (" + barsCalls(st).length + ")");
     const layoutNames = await p.evaluate(() => layoutOrder().map(k => SEC_NAMES[k]));
@@ -1469,7 +1469,7 @@ console.log("Game plan (6.3)");
     check(nb.filter(c => c.tf === "1Day").length === 1 && nb.filter(c => c.tf === "5Min").length === 1, "one call each, not one per ticker");
     // next up
     const cards = await p.locator("#pl-cards .pl-nx").allInnerTexts();
-    check(cards.length >= 3 && /FOMC decision/.test(cards[0]) && /2 d \d+ h/.test(cards[0]), "the first card is the Fed with a live countdown: " + cards[0].replace(/\n+/g, " | "));
+    check(cards.length >= 3 && /FOMC decision/.test(cards[0]) && /2d \d+h/.test(cards[0]), "the first card is the Fed with a live countdown: " + cards[0].replace(/\n+/g, " | "));
     check(await p.locator("#pl-cards .pl-nx.fed").count() >= 1, "Fed cards stand out");
     check(/CPI/.test(cards.join("|")) && /Quad witching/.test(cards.join("|")), "CPI and quad witching are next up too");
     check(/Dec 9/.test(cards[0]) && /1:00 PM CST/.test(cards[0]), "the 2:00 PM ET decision shows in your time zone: 1:00 PM CST");
@@ -1556,7 +1556,7 @@ console.log("Game plan (6.3)");
     const sum = await p.locator("#plan-sum").innerText();
     check(/FOMC decision/.test(sum) && /today 1:00 PM|in \d+ min/.test(sum) || /FOMC decision/.test(sum), "the header names the Fed's decision on its day: " + sum);
     check(await p.locator("#pl-cards .pl-nx.fed.today").count() === 1 && /TODAY/.test(await p.locator("#pl-cards .pl-nx.fed.today").innerText()), "the Fed card carries a TODAY badge");
-    check(/4\d min/.test(await p.locator("#pl-cards .pl-nx").first().innerText()), "and counts down in minutes: " + (await p.locator("#pl-cards .pl-nx").first().innerText()).replace(/\n+/g, " | "));
+    check(/4\dm\b/.test(await p.locator("#pl-cards .pl-nx").first().innerText()), "and counts down in minutes: " + (await p.locator("#pl-cards .pl-nx").first().innerText()).replace(/\n+/g, " | "));
     check(await p.locator("#pl-list .pl-er.fed.today").count() === 1 && await p.locator("#pl-list .pl-dh.today").count() === 1, "the list marks the day and the Fed row");
     check(await p.locator("#pl-tl .pl-nowm").count() === 1 && await p.locator("#pl-tl .pl-pin.fed").count() === 1 && await p.locator("#pl-tl .pl-sg").count() === 7, "the day's bar has a now marker and the FOMC pin");
     await shotPlan(p, "plan-4-event-day", 440);
@@ -1600,6 +1600,116 @@ console.log("Game plan (6.3)");
 /* ===== PLAN HARNESS END ===== */
 
 // (spacer)
+
+/* ---------- 6.6 polish: the session name in the clock, readable colours on "Match Windows", visible keyboard focus,
+   gentler tile colours in dark, fast prices at once, and a map that rests when hidden (made-up tickers and prices) ---------- */
+console.log("Polish: clock, colours, focus, speed (6.6)");
+{
+  const mkC = async (iso, scheme, width = 420) => {
+    const ctx = await browser.newContext({viewport:{width, height:900}, timezoneId:"America/Chicago", colorScheme:scheme});
+    const p = await ctx.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message)); p.on("console", m => { if (m.type() === "error" && !/Failed to load resource|sentry/i.test(m.text())) errs.push(m.text()); });
+    const S = {t:Date.parse(iso), t0:Date.parse(iso), own:[], big:0};
+    await p.route(/https:\/\/data\.alpaca\.markets\/.*/, route => {
+      const u = new URL(route.request().url()), syms = (u.searchParams.get("symbols") || "").split(",").filter(Boolean);
+      if (u.pathname.includes("/crypto/")) return route.fulfill({json:u.pathname.endsWith("snapshots") ? {snapshots:{}} : {bars:{}}});
+      if (u.pathname.endsWith("snapshots")) { if (syms.includes("AAA")) S.own.push(S.t - S.t0); else if (syms.length >= 50) S.big++;   // MW's own fast prices ask for the watchlist's AAA; the map asks for 100 funds at a time
+        const day = new Date(S.t).toISOString().slice(0, 10);
+        return route.fulfill({json:Object.fromEntries(syms.map(s => { const c = priceOf(s), pc = pcOf(s);
+          return [s, {latestTrade:{t:new Date(S.t - 1500).toISOString(), p:c, s:100}, dailyBar:{t:day + "T05:00:00Z", o:pc, h:Math.max(pc, c), l:Math.min(pc, c), c, v:1e5, vw:c}, prevDailyBar:{t:"2026-11-04T05:00:00Z", o:pc, h:pc, l:pc, c:pc, v:1e5}}]; }))}); }
+      if (u.pathname.endsWith("bars")) return route.fulfill({json:{bars:{}, next_page_token:null}});
+      return route.fulfill({json:{}});
+    });
+    await p.route(/https:\/\/data\.alpaca\.markets\/v1beta1\/news.*/, route => route.fulfill({json:{news:[]}}));
+    await p.addInitScript(() => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify({key:"test", alpKey:"test-key-id", alpSec:"test-secret", refresh:60, sound:"off"})); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0"));
+      localStorage.setItem("mwlab_cfg", JSON.stringify({holdings:[{sym:"AAA", shares:10, acct:"Taxable"}], fixed:[], watch:[{sym:"AAA", levels:[], dayDrop:3}, {sym:"BBB", levels:[], dayDrop:3}, {sym:"CCC", levels:[], dayDrop:3}]})); });
+    await p.clock.install({time:S.t});
+    const adv = async (ms, step = 1000) => { for (let t = 0; t < ms; t += step) { S.t += step; simNow = S.t; await p.clock.runFor(step); await p.waitForTimeout(25); } };
+    simNow = S.t; Object.keys(px).forEach(k => delete px[k]);
+    return {ctx, p, errs, S, adv};
+  };
+  const shot66 = async (p, name) => { if (SHOTS) await p.screenshot({path: path.join(SHOTS, name + ".png"), fullPage:true}); };
+  const mktTxt = p => p.evaluate(() => document.getElementById("mkt").lastElementChild.textContent);
+
+  // pre-market, on a light Windows desktop with the default "Match Windows" theme
+  const A = await mkC("2026-11-05T13:18:00Z", "light");   // 8:18 AM New York, a Thursday
+  px.XLK = +(pcOf("XLK") * 0.97).toFixed(2); px.XLE = +(pcOf("XLE") * 1.03).toFixed(2);   // a −3% and a +3% sector
+  await A.p.goto(BASE); await A.adv(900, 100);
+  check(A.S.own.length >= 1 && A.S.own[0] <= 1000, `with Alpaca keys the first fast prices are asked for within a second of launch (${A.S.own[0]} ms)`);
+  await A.adv(8000);
+  const preLong = await mktTxt(A.p);
+  check(preLong === "Pre-market · opens in 1h 12m", "before the open the clock names the session: " + preLong);
+  const tbH = async w => { await A.p.setViewportSize({width:w, height:900}); await A.adv(1000, 250); return A.p.evaluate(() => { const tb = document.getElementById("titlebar"), m = document.getElementById("mkt"); renderPill(); return {h:tb.offsetHeight, fits:tb.scrollWidth <= tb.clientWidth + 1, one:m.getClientRects().length === 1 && m.offsetHeight < 40, txt:m.lastElementChild.textContent}; }); };
+  const w900 = await tbH(900), w440 = await tbH(440), w380 = await tbH(380), w330 = await tbH(330);
+  check(w440.h === w900.h && w380.h === w900.h && w440.fits && w380.fits && w440.one && w380.one, `the title bar stays on one line at 440 px and 380 px ("${w380.txt}")`);
+  check(/^Pre · \d/.test(w330.txt), "a narrow window gets the short form: " + w330.txt);
+  await A.p.setViewportSize({width:420, height:900}); await A.adv(500, 250);
+  const names = await A.p.evaluate(() => { const at = iso => { const t = Date.parse(iso), mc = E.marketClock(t, {}); return [clockText(mc, t, false), clockText(mc, t, true)]; };
+    return {sat: at("2026-11-07T17:00:00Z"), night: at("2026-11-05T02:00:00Z"), open: at("2026-11-05T15:30:00Z"), hol: at("2026-11-26T15:00:00Z")}; });
+  check(names.sat[0] === "Weekend · opens Mon 8:30 AM" && names.sat[1] === "Weekend · Mon", "on a weekend it says when the market opens next: " + names.sat.join(" | "));
+  check(names.night[0] === "Closed · opens in 12h 30m" && names.open[0] === "Open · 5h 30m left" && names.open[1] === "5h 30m left" && /^Holiday · opens /.test(names.hol[0]), "closed, open and holiday read the same way: " + [names.night[0], names.open[0], names.hol[0]].join(" | "));
+  // colours on the default theme in light
+  const col = await A.p.evaluate(() => { const mk = (c, tag = "i") => { const e = document.createElement(tag); e.className = c; document.body.appendChild(e); const v = getComputedStyle(e).color; e.remove(); return v; };
+    const cs = getComputedStyle(document.documentElement), tok = k => cs.getPropertyValue(k).trim();
+    return {theme: document.documentElement.dataset.theme, wire: mk("nw-b b-wire"), filing: mk("nw-b b-filing"), macro: mk("nw-b b-macro"), intl: mk("nw-b b-intl"), tr: mk("nw-tr", "span"), up: tok("--up"), warn: tok("--warn"), down: tok("--down"), span: tok("--heat-span")}; });
+  check(col.theme === "auto" && col.wire === "rgb(26, 95, 214)" && col.filing === "rgb(138, 82, 0)" && col.macro === "rgb(108, 43, 217)" && col.intl === "rgb(11, 122, 104)" && col.tr === "rgb(11, 122, 104)", "on a light Windows desktop the News source badges use the dark-on-light colours (" + col.wire + ")");
+  check(col.up === "#0b7a43" && col.warn === "#8a5200" && col.down === "#d93025" && col.span === "62", "and the light greens and ambers are the stronger ones");
+  await shot66(A.p, "66-premarket-auto-light");
+  // keyboard focus
+  await A.p.keyboard.press("Tab");
+  const foc = await A.p.evaluate(() => { const out = {}; const see = (k, sel) => { const e = document.querySelector(sel); if (!e){ out[k] = "missing"; return; } e.focus(); const s = getComputedStyle(e); out[k] = s.outlineStyle + " " + s.outlineWidth; };
+    see("tile", "#mk-body .tile"); see("eye", ".eye"); document.getElementById("bMore").click(); see("menu", "#menu button"); return out; });
+  await A.p.keyboard.press("Escape"); await A.adv(300, 100);
+  check(foc.tile === "solid 2px" && foc.menu === "solid 2px" && foc.eye !== "missing" && !/^none/.test(foc.eye), "the keyboard's place shows on a sector tile, a menu item and the eye button: " + JSON.stringify(foc));
+  await A.p.evaluate(() => document.querySelector('[data-row="w:BBB"]').focus());
+  await A.p.keyboard.press("Backspace"); await A.adv(300, 100);
+  check(await A.p.evaluate(() => cfg.watch.length === 3 && cfg.watch.some(w => w.sym === "BBB")), "a stray Backspace on a watchlist row removes nothing");
+  await A.p.evaluate(() => document.querySelector('[data-row="w:BBB"]').focus());
+  await A.p.keyboard.press("Delete"); await A.adv(300, 100);
+  check(await A.p.evaluate(() => !cfg.watch.some(w => w.sym === "BBB") && document.querySelectorAll("#wl-body .wundo").length === 1), "Delete still takes the row off, with Undo");
+  // toasts: announced, and long ones stay long enough to read
+  await A.p.evaluate(() => toast("A made-up message that is long enough to need more than two seconds to read in full"));
+  await A.adv(3000, 500);
+  const t1 = await A.p.evaluate(() => { const t = document.getElementById("toast"); return {on:t.classList.contains("show"), role:t.getAttribute("role"), live:t.getAttribute("aria-live")}; });
+  await A.adv(4000, 500);
+  check(t1.on && t1.role === "status" && t1.live === "polite" && await A.p.evaluate(() => !document.getElementById("toast").classList.contains("show")), "a long toast stays up past 3 s, goes by 7 s, and is announced to a screen reader");
+  await A.p.evaluate(() => toast("Short one")); await A.adv(2500, 500);
+  check(await A.p.evaluate(() => !document.getElementById("toast").classList.contains("show")), "a short toast still goes after about 2 s");
+  // sector tiles: the colour is capped lower in dark, and the ticker on a tile is full strength
+  const mixOf = () => A.p.evaluate(() => { const g = s => { const e = document.querySelector(`#mk-body .tile[data-tile="${s}"]`), m = /(\d+)%/.exec(e.style.background); return m ? +m[1] : null; };
+    const t = document.querySelector("#mk-body .tile .t"), s = getComputedStyle(t); return {dn: g("XLK"), up: g("XLE"), op: s.opacity, tc: s.color, fg2: (e => { e.style.color = "var(--fg-2)"; document.body.appendChild(e); const v = getComputedStyle(e).color; e.remove(); return v; })(document.createElement("i"))}; });
+  const mixL = await mixOf();
+  await A.p.evaluate(() => { settings.theme = "dark"; document.documentElement.dataset.theme = "dark"; renderAll(); }); await A.adv(500, 250);
+  const mixD = await mixOf(), dkDown = await A.p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--down").trim());
+  check(mixL.dn === 80 && mixL.up === 80 && mixD.dn === 50 && mixD.up === 50, `a ±3% sector tile mixes ${mixD.dn}% colour in dark (${mixL.dn}% in light), so the text stays readable`);
+  check(mixD.op === "1" && mixD.tc === mixD.fg2 && dkDown === "#ff6b6b", "the ticker on a tile is full strength, and the dark red is the brighter one");
+  await shot66(A.p, "66-tiles-dark");
+  // the map rests while the window is hidden
+  await A.p.keyboard.press("m"); await A.adv(4000, 500);
+  const big0 = A.S.big;
+  await A.p.evaluate(() => { Object.defineProperty(document, "hidden", {configurable:true, get:() => true}); });
+  await A.adv(90000, 5000);
+  const bigHid = A.S.big - big0;
+  await A.p.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event("visibilitychange")); }); await A.adv(20000, 1000);
+  check(big0 >= 2 && bigHid === 0 && A.S.big > big0, `the open Market map stops scanning while MW is hidden (${bigHid} calls in 90 s) and picks up again when it is back (${A.S.big - big0})`);
+  check(A.errs.length === 0, "no page errors in the 6.6 polish checks" + (A.errs.length ? ": " + A.errs.slice(0, 3).join(" | ") : ""));
+  await A.ctx.close();
+
+  // after hours
+  const B = await mkC("2026-11-05T22:10:00Z", "dark");   // 5:10 PM New York
+  await B.p.goto(BASE); await B.adv(8000);
+  const ahLong = await mktTxt(B.p);
+  check(ahLong === "After hours · to 7:00 PM", "after the close the clock says how long after-hours trading runs (shown in this PC's time zone): " + ahLong);
+  await B.p.setViewportSize({width:330, height:900}); await B.adv(1000, 250);
+  const ahShort = await B.p.evaluate(() => { renderPill(); return document.getElementById("mkt").lastElementChild.textContent; });
+  check(ahShort === "AH · to 7:00 PM", "and its short form starts with AH: " + ahShort);
+  await B.p.setViewportSize({width:420, height:900}); await B.adv(500, 250);
+  await shot66(B.p, "66-afterhours-dark");
+  check(B.errs.length === 0, "no page errors after hours" + (B.errs.length ? ": " + B.errs.slice(0, 3).join(" | ") : ""));
+  await B.ctx.close();
+  Object.keys(px).forEach(k => delete px[k]);
+}
 
 /* ---------- 6.4: headlines in English, and the world press on your stocks (made-up companies and texts) ---------- */
 console.log("Translation and world press (6.4)");
