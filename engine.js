@@ -7,7 +7,7 @@
 (function (root) {
 "use strict";
 const E = {};
-E.VERSION = "6.5.0";
+E.VERSION = "6.6.0";
 
 /* ====================================================================================
    1. Calendar (NYSE). Source: NYSE Group release of 2025-12-23, "2026, 2027 and 2028 Holiday
@@ -103,12 +103,13 @@ E.newsPingOk = function (now, mstat, opts) {
 /* ====================================================================================
    2. Formatting (shared by alert messages and the page)
    ==================================================================================== */
-E.fmt$ = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : (n < 0 ? "−" : "") + "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+const NF = {}, nf = d => NF[d] || (NF[d] = new Intl.NumberFormat("en-US", {minimumFractionDigits:d, maximumFractionDigits:d}));   // built once per precision
+E.fmt$ = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : (n < 0 ? "−" : "") + "$" + nf(d).format(Math.abs(n));
 /* a price: to the cent, or to four decimals under $1. ref: the price that decides, when n is a per-share difference */
 E.fmtPx = (n, ref) => { const p = ref == null ? n : ref; return E.fmt$(n, p > 0 && p < 1 ? 4 : 2); };
 /* the sign of a figure shown to d decimals: one that rounds to zero is neither up nor down, so it gets none */
 E.sgn = (n, d = 2) => +Math.abs(n).toFixed(d) === 0 ? "" : n > 0 ? "+" : "−";
-E.fmtS$ = (n, d = 0) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+E.fmtS$ = (n, d = 0) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + "$" + nf(d).format(Math.abs(n));
 E.fmtPct = (n, d = 2) => (n == null || !isFinite(n)) ? "—" : E.sgn(n, d) + Math.abs(n).toFixed(d) + "%";
 E.fmtL = L => E.fmt$(L, L < 100 ? 2 : 0);
 E.mdLabel = d => (+d.slice(5,7)) + "/" + (+d.slice(8,10));
@@ -310,7 +311,7 @@ E.evaluate = function (w, ctx, state) {
     const lv = ctx.levels.map(x => x.L), hit = ctx.levels.filter(x => px <= x.L);
     if (hit.length) { const deep = hit[hit.length - 1]; out.push({id:`${sym}-L${deep.L}${deep.tag || ""}`, also:hit.map(x => `${sym}-L${x.L}${x.tag || ""}`), kind:"level", sym, level:deep.L, msg:`${sym} reached your ${deep.name} price alert (now ${$(px)}${chg != null && chg < 0 ? `, down ${sh(chg)} today` : ""})${hit.length > 1 ? ` · through ${hit.length} alerts` : ""}${erTxt}`}); }
     const nx = ctx.levels.find(x => x.L < px);
-    if (nx && on(w, "nearOn", "near") && w.near && px <= nx.L * (1 + w.near/100)) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} is ${sh(px - nx.L)} (${((px/nx.L - 1)*100).toFixed(1)}%) above your ${nx.name} price alert`});
+    if (nx && on(w, "nearOn", "near") && w.near && (1 - nx.L/px)*100 <= w.near) out.push({id:`${sym}-N${nx.L}`, kind:"near", sym, level:nx.L, msg:`${sym} is ${sh(px - nx.L)} (${((1 - nx.L/px)*100).toFixed(1)}%) above your ${nx.name} price alert`});   // the fall still needed, as a share of today's price
     void lv;
   }
   return {alerts:out, state:next};
@@ -329,10 +330,10 @@ E.bundle = function (items, fired, now, opts) {
   const fresh = [], logged = [];
   if (opts.paused || opts.allOff) return {fired:f, fresh, logged};
   items.forEach(it => {
-    const w = it.w, sym = it.ctx.sym; if (opts.snoozed && opts.snoozed(sym)) return;
-    const news = (it.alerts || []).filter(a => !f.ids[a.id]);
+    const w = it.w, sym = it.ctx.sym, sz = !!(opts.snoozed && opts.snoozed(sym));   // snooze/mute covers dip rules only: your own price alerts still ring
+    const news = (it.alerts || []).filter(a => !f.ids[a.id] && (!sz || a.kind === "level"));
     const lq = it.ctx.q, lb = f.lastBy[sym], legPct = (w.fastDrop || 2) * 2 ** ((lb && lb.legs) || 0);
-    if (!news.length && lb && lb.px && (lb.legs || 0) < 3 && now - lb.t >= E.BUNDLE_MS && it.ctx.alertOk && w.on !== false && lq && lq.c <= lb.px * (1 - legPct/100)) {
+    if (!sz && !news.length && lb && lb.px && (lb.legs || 0) < 3 && now - lb.t >= E.BUNDLE_MS && it.ctx.alertOk && w.on !== false && lq && lq.c <= lb.px * (1 - legPct/100)) {
       const n = (lb.legs || 0) + 1;
       news.push({id:`${sym}-leg-${n}`, kind:"fast", sym, leg:true, msg:`${sym} is down another ${((1 - lq.c/lb.px)*100).toFixed(1)}% since the ${opts.timeStr ? opts.timeStr(lb.t) : "last"} alert (${E.fmtPx(lb.px)} → ${E.fmtPx(lq.c)})`});
       lb.legs = n;
@@ -594,6 +595,7 @@ E.budgetProjection = function (ledger, sessFrac) {
 E.breaker = function (st, ok, now) {
   st = Object.assign({fails:0, openUntil:0, trips:0}, st || {});
   if (ok) return {fails:0, openUntil:0, trips:0};
+  if (st.openUntil > now) return st;   // 6.6: calls already in flight when it opened don't count again
   st.fails++;
   if (st.fails >= 3) { st.trips++; st.openUntil = now + Math.min(15, 2 ** (st.trips - 1)) * 60e3; st.fails = 0; }
   return st;
@@ -647,11 +649,16 @@ E.cfgDiff = function (a, b) {
   return `holdings ${x.h} → ${y.h}, funds and cash ${x.f} → ${y.f}, watchlist ${x.w} → ${y.w}`;
 };
 
-/* phone alert text: minimal by default (no tickers, prices or levels leave the PC) */
+/* phone alert text: minimal by default (no tickers, prices or levels leave the PC), only counts by kind:
+   "MW: 1 price alert, 2 dip alerts". Your own price alerts are kind "level"; every other rule is a dip alert. */
 E.ntfyBody = function (list, full, app) {
   if (full) return list.map(a => a.msg).join("\n");
-  const n = list.length, nm = app || "MW";
-  return n === 1 ? nm + " has a new alert. Open " + nm + " for details." : nm + " has " + n + " new alerts. Open " + nm + " for details.";
+  const nm = app || "MW", cnt = k => list.filter(k).length, pl = (n, w) => n + " " + w + (n === 1 ? "" : "s");
+  const lv = cnt(a => a.kind === "level"), ts = cnt(a => a.kind === "test"), dip = list.length - lv - ts, parts = [];
+  if (lv) parts.push(pl(lv, "price alert"));
+  if (dip) parts.push(pl(dip, "dip alert"));
+  if (ts) parts.push(pl(ts, "test alert"));
+  return nm + ": " + (parts.join(", ") || "new alert");
 };
 
 
@@ -727,6 +734,13 @@ E.quoteDay = function (tms) {
   if (!E.isTradingDay(d) || p.mins < 570) { d = E.addDays(d, -1); for (let i = 0; i < 10 && !E.isTradingDay(d); i++) d = E.addDays(d, -1); }
   return d;
 };
+/* 6.6: do two quotes describe the same regular session? By their trade times when both have one (a pre-market
+   Finnhub quote fetched today still describes yesterday's session); otherwise by the day the old one was fetched */
+E.sameSession = function (prev, inc, now) {
+  if (!prev || !(prev.c > 0)) return false;
+  if (prev.t > 0 && inc && inc.t > 0) return E.quoteDay(prev.t * 1000) === E.quoteDay(inc.t * 1000);
+  return !!(prev.at && E.etDateOf(prev.at) === E.etDateOf(now));
+};
 /* 4.8: is this pre-market or after-hours trade newer than the regular close in q, so it is the latest known price?
    An after-hours trade counts on the day of that close, a pre-market trade on a later day. It stays the latest
    price over the night, the weekend or a holiday, until the next session's trades replace it. Never during the
@@ -792,11 +806,6 @@ E.parseTickers = function (text) {
    ==================================================================================== */
 /* US mutual fund tickers are five letters ending in X (money-market funds end in XX) */
 E.isFundSym = s => /^[A-Z]{4}X$/.test(String(s || ""));
-/* the session a "today" change belongs to: today once the open has passed, otherwise the last trading day */
-E.lastSessionDate = function (now) {
-  const t = E.etParts(now);
-  return E.isTradingDay(t.date) && t.mins >= 570 ? t.date : E.prevTradingDay(t.date);
-};
 /* the newest date a fund price can exist for: today once the close has passed, otherwise the last trading day */
 E.navDueDate = function (now) {
   const t = E.etParts(now);
@@ -1036,6 +1045,12 @@ E.mapCryptoSnap = function (snap, now) {
   const pc = dbToday ? (pdb && pdb.c > 0 ? +pdb.c : +db.o) : db && db.c > 0 ? +db.c : null;
   return {c, pc, dp: pc > 0 ? (c / pc - 1) * 100 : null, h: dbToday ? +db.h : null, l: dbToday ? +db.l : null, o: dbToday ? +db.o : null, dv: dbToday ? (+db.v || 0) * (+db.vw || c) : 0, t: lt ? Date.parse(lt.t) : 0, day: today, ext: null, quiet: false, src: "alpaca", crypto: true};
 };
+/* 6.6: "5D" = the close 5 sessions before the session shown. list: [[date, close], ...] in any order; day: the session
+   the price shown belongs to (on a weekend or before the open that is the last completed one, so it doesn't count) */
+E.ref5 = function (list, day) {
+  const d = (list || []).filter(x => x && x[0] < day && x[1] > 0).sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
+  return d.length >= 5 ? [d[4][0], d[4][1]] : null;
+};
 /* reference closes for the longer time frames, from daily bars [[date "YYYY-MM-DD", close], ...] oldest first.
    Same rules as the Markets panel: 5D = the close 5 sessions back (today counts as one); 1M/3M/1Y = the last close
    on or before that many months ago; YTD = the last close of last year. Only completed days before `today` count. */
@@ -1047,6 +1062,7 @@ E.mapRefs = function (bars, today) {
   [["1M", 1], ["3M", 3], ["1Y", 12]].forEach(([k, m]) => { const t = back(m); if (done[0][0] <= t) { for (let i = n - 1; i >= 0; i--) if (done[i][0] <= t) { out[k] = done[i]; break; } } });
   const jan = today.slice(0, 4) + "-01-01";
   if (done[0][0] < jan) for (let i = n - 1; i >= 0; i--) if (done[i][0] < jan) { out.YTD = done[i]; break; }
+  out.tail = done.slice(-8);
   return out;
 };
 /* a panel's or the whole map's read: average of the 1x funds (leveraged and inverse funds would distort it),
@@ -1134,6 +1150,21 @@ E.SEC_FORMS = {"4":"insider trade", "3":"new insider", "144":"planned insider sa
 E.secItems = function (sum) {
   const out = []; String(sum || "").replace(/Item\s+(\d\.\d\d)/gi, (m, k) => { if (E.SEC_ITEMS[k] && k !== "9.01" && !out.includes(E.SEC_ITEMS[k])) out.push(E.SEC_ITEMS[k]); return m; });
   return out;
+};
+/* news pop-up tier (6.6): "routine" lines (insider trades, conference appearances, routine filings, 8-Ks that carry
+   only Reg FD / other events / exhibits / vote results) still show in News but don't pop up or beep; the rest is "major" */
+E.NEWS_ROUTINE_FORMS = ["3","4","4/A","144","SD","DEF 14A","6-K","10-Q","10-K","11-K"];
+E.NEWS_ROUTINE_8K = ["7.01","8.01","9.01","5.07"];
+E.NEWS_ROUTINE_RE = /\b(to (present|participate|host)|conference|fireside|webcast|to (report|announce) .{0,40}results on|declares (regular |quarterly )?(cash )?dividend|annual (general )?meeting)\b/i;
+E.newsTier = function (n) {
+  n = n || {};
+  const form = String(n.form || "").toUpperCase().trim();
+  if (E.NEWS_ROUTINE_FORMS.includes(form)) return "routine";
+  if (form === "8-K" || form === "8-K/A") {
+    const items = []; String(n.sum || "").replace(/Item\s+(\d\.\d\d)/gi, (m, k) => { items.push(k); return m; });
+    return items.length && items.every(k => E.NEWS_ROUTINE_8K.includes(k)) ? "routine" : "major";
+  }
+  return E.NEWS_ROUTINE_RE.test(String(n.h || "")) ? "routine" : "major";
 };
 E.urlKey = function (u) {
   try { const x = new URL(u); return (x.hostname.replace(/^www\./, "") + x.pathname.replace(/\/+$/, "")).toLowerCase(); } catch (e) { return String(u || "").toLowerCase(); }
@@ -1719,14 +1750,14 @@ E.planEvents = function (now, o) {
 E.planNextUp = function (events, now, n) {
   return events.filter(ev => ev.big >= 2 && (!ev.past || (ev.timed && now - ev.t < 90 * 60e3))).slice(0, n || 4);
 };
-/* "1 d 3 h", "2 h 05 min", "45 min" */
+/* "1d 3h", "2h 05m", "45m": the one countdown style, shared with the title bar */
 E.planLeft = function (ms) {
   if (!(ms > 0)) return "now";
   const mins = Math.ceil(ms / 60e3);
-  if (mins < 60) return mins + " min";
+  if (mins < 60) return mins + "m";
   const h = Math.floor(mins / 60);
-  if (h < 24) return h + " h " + String(mins % 60).padStart(2, "0") + " min";
-  return Math.floor(h / 24) + " d " + (h % 24) + " h";
+  if (h < 24) return h + "h " + String(mins % 60).padStart(2, "0") + "m";
+  return Math.floor(h / 24) + "d " + (h % 24) + "h";
 };
 /* "today", "tomorrow", "in 5 days" for two ET dates */
 E.planDayWord = function (d, today) {

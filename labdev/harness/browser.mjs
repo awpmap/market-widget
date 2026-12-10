@@ -207,6 +207,7 @@ check(await page.locator("#blind.show").count() === 0, "the banner clears when p
 check(sent.ntfy.slice(before2).some(b => /watching again/.test(b)), "the recovery was announced");
 check(sent.hc > 0, "Healthchecks was pinged");
 // 6.6 (J2, J4): a Wi-Fi blip trips Finnhub's breaker once, the status says so, and the "online" event recovers at once
+for (let i = 0; i < 30 && await page.evaluate(() => busy); i++) await advance(2000, 1000);   // let a refresh already under way finish first, so the blip starts a fresh one
 finnhubDown = true; await page.evaluate(() => { fhBreaker = {fails:0, openUntil:0, trips:0}; schedule(true); });
 await advance(30000, 2000);
 const br = await page.evaluate(() => ({open:E.breakerOpen(fhBreaker, Date.now()), trips:fhBreaker.trips, h4:(renderStatus(), document.querySelector("#statusPop h4").textContent)}));
@@ -714,9 +715,9 @@ console.log("Per-share dollars and the 6.0 screen (6.0)");
   await p7.goto(BASE); await adv(30000);
   // what's new: once, after the update
   const wn = await p7.locator("#whatsnew").innerText();
-  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.4/.test(wn) && /English/.test(wn), "after the update, one card says what is new in 6.4");
+  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.6/.test(wn) && /Notifications/.test(wn), "after the update, one card says what is new in 6.6");
   await p7.locator('#whatsnew .btn[data-wn="ok"]').click(); await adv(300, 100);
-  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "6.4.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
+  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "6.6.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
   await adv(9 * 60e3, 5000);   // price history loads at 8 a minute
   // dollars for one share, next to the percent
   check(await pill(hA + " .ps") === pair("AAA") && await p7.locator(hA + " .ps .dchg.up").count() === 1, "a holding shows the day's change for one share in dollars, then in percent (" + await pill(hA + " .ps") + ")");

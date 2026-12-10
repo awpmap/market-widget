@@ -1002,6 +1002,7 @@ async function tick(){
     loadMetrics(syms).then(()=>{ renderAll(); checkAlerts(); });
   } finally {
     busy = false; $("bRefresh").classList.remove("spin");
+    if (tick.again){ tick.again = false; setTimeout(() => schedule(true), 0); }   // 6.6: a recovery asked for a refresh while this one ran
     errLine(); renderAll();
     // a rejected key is shown up top (not just in the line at the bottom), with a way to fix it
     const keyBad = /didn't accept the key/.test(lastErr || "");
@@ -3043,7 +3044,7 @@ function showTab(tab){
       <div class="nt-sec"><h5>News</h5>
         <div class="row2"><div class="field"><label for="nwPing">Pop-up for breaking news about</label>${sel("nwPing", [["mine", "Holdings and watchlist"], ["hold", "Holdings only"], ["off", "Off"]], settings.newsPing)}</div>
         <div class="field"><label for="nNewsGap">One pop-up per ticker every</label>${sel("nNewsGap", [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]], nt("newsGap"))}</div></div>
-        <div class="field" style="margin-top:8px"><label for="nNewsAll">Pop up for</label>${sel("nNewsAll", [["0", "Important lines only"], ["1", "Every line"]], nt("newsAll") ? "1" : "0")}<p>Insider trades, conference appearances and routine filings still show in News.</p></div>
+        <div class="field" style="margin-top:8px"><label for="nNewsAll">Which headlines pop up</label>${sel("nNewsAll", [["0", "Important ones only"], ["1", "Every headline"]], nt("newsAll") ? "1" : "0")}<p>Insider trades, conference appearances and routine filings don't pop up; they still show in News.</p></div>
         ${chk("nwBeep", settings.newsBeep !== false, "Soft beep with it")}
         <div class="field" style="margin-top:8px"><label for="nMute">Never pop up news for these tickers</label><input id="nMute" value="${esc(nt("newsMute"))}" placeholder="e.g. ABC, XYZ" spellcheck="false" autocomplete="off"><p>Their news still shows in the News section. Separate tickers with commas.</p></div></div>
       <div class="nt-sec"><h5>Economic releases</h5>
@@ -3281,6 +3282,7 @@ function palCmds(){
     {n:"News: check for new headlines", run:()=>{ loadHeadlines(true).then(()=> toast(news.err ? "Some headlines didn't load: " + news.err : "Headlines updated")); }},
     {n:"Copy market brief", run:()=>copyBrief(false)},
     {n:"Market map: about 200 funds at a glance", k:"M", run:()=>openMap()},
+    {n:"What's new in this version", run:()=>{ store.set("seenVer", ""); renderWhatsNew(); }},
     {n:arranging ? "Done arranging sections" : "Arrange sections: move News, Portfolio, Markets and the rest around", run:()=>setArrange(!arranging)},
     ...LAYOUT_PRESETS.map(p => ({n:"Layout: " + p.name, run:()=>lyApply(p.k)})),
     {n:"Layout: reset to default", run:()=>lyApply("default")}
@@ -3901,6 +3903,7 @@ async function recoverNet(why){
       fhBreaker = {fails:0, openUntil:0, trips:0};
       alpSt.fail = 0; alpSt.pauseUntil = 0;
       Object.keys(wireSt).forEach(k => { const st = wireSt[k]; if (st && st.errs > 0){ st.errs = 0; st.next = 0; } });
+      if (busy) tick.again = true;   // a refresh still under way began before the network was back: run another right after it
       schedule(true); fastTick();
       mwLog("info", "back online after " + Math.round((Date.now() - t0) / 1e3) + " s (" + why + ")");
       return;
@@ -4127,10 +4130,15 @@ if (NATIVE){
   main.addEventListener("scroll", () => { upd(); clearTimeout(last); last = setTimeout(upd, 150); }, {passive:true});
 })();
 /* ---------- what's new (6.0): one card, once, after an update that changes how the screen reads ---------- */
-const WHATS_NEW = {ver:"6.4.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-6.4.0.md", title:"New in MW Beta 6.4: all news in English, plus the world press", items:[
-  "<b>Every headline in English.</b> News in German, Korean, Japanese, Spanish and 100+ other languages is translated, with a small DE→EN tag. Open a line to see the original.",
-  "<b>The world press on your stocks.</b> MW now searches newspapers and sites in 65 languages (GDELT) for each stock you hold or watch, one stock every 20 seconds. Find them under News → Live → World.",
-  "<b>Free and keyless.</b> The translation uses Windows' own on-device translator when it has one, otherwise Google Translate's free web translator. Only the headline text is sent. Turn it off in Settings → News."]};
+const WHATS_NEW = {ver:"6.6.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-6.6.0.md", title:"New in MW Beta 6.6: fewer false alarms, quicker recovery", items:[
+  "<b>No false alarms at the open.</b> A stock that opens flat no longer fires a red-day or off-the-high alert against yesterday's numbers.",
+  "<b>Back in seconds after sleep or a Wi-Fi drop.</b> One failed burst no longer pauses prices for minutes.",
+  "<b>Mute keeps your price alerts.</b> Muting a ticker silences dip alerts only; your own price alerts and news still come through.",
+  "<b>News pops up only for important lines.</b> Insider filings, conference invites and routine forms stay in the list (Settings → Notifications to change).",
+  "<b>Alert distance shows the fall needed</b> (\"31.8% below\", measured from today's price), and phone alerts follow quiet hours.",
+  "<b>Backups carry all your settings</b>, can be restored from a file, and get a dated file name.",
+  "<b>Clearer screen:</b> the clock says the session (\"Pre-market · opens in 1h 12m\"), flat sectors are grey, 5D means 5 trading days, and focus is visible from the keyboard.",
+  "<b>Missed in 6.5:</b> sound, pop-ups, news pop-ups and phone alerts now all live in Settings → Notifications."]};
 function renderWhatsNew(){
   const el = $("whatsnew"); if (!el) return;
   const seen = store.get("seenVer", "");

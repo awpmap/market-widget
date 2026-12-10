@@ -808,3 +808,13 @@ test("newsPingOk: pop-ups only 4 am to the close ET on trading days (6.4.1)", ()
   assert.equal(E.newsPingOk(at("2026-12-08", 2, 0), null, {overnight:true}), false, "overnight session");
   assert.equal(E.newsPingOk(at("2026-11-24", 10, 0), {at:at("2026-11-24", 9, 55), date:"2026-11-24", isOpen:false, holiday:"Surprise closure"}, {}), false, "surprise closure");
 });
+
+// 6.6: a release can't ship without its What's new card (the 6.5.0 card was never written)
+test("the What's new card matches the version (major.minor)", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../../lab/app.js", import.meta.url), "utf8");
+  const m = src.match(/const WHATS_NEW = \{ver:"(\d+)\.(\d+)\.\d+"/);
+  assert.ok(m, "WHATS_NEW found");
+  const [maj, min] = E.VERSION.split(".");
+  assert.equal(`${m[1]}.${m[2]}`, `${maj}.${min}`);
+});

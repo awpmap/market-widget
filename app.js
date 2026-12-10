@@ -64,9 +64,22 @@ const NS = "mw_";
 /* the same code runs as the beta (/lab/, storage "mwlab_") and, after labdev/promote.mjs, as the regular MW
    (storage "mw_"); BETA turns on the parts that only make sense in the beta (switching back, copying from MW) */
 const BETA = NS === "mwlab_", BETA_NAME = "MW" + " Beta";   // spelled in two parts so promote.mjs leaves it alone
+/* 6.6: a value that couldn't be written is read back from memory, not from the older copy still in storage (else an
+   alert's "already fired" mark never sticks and it pops up again). A full storage first drops caches that refill. */
+const failed = new Set();
 const store = {
-  get(k, d){ try{ const v = localStorage.getItem(NS+k); if (v!=null) return JSON.parse(v); }catch(e){} return (k in mem) ? mem[k] : d; },
-  set(k, v){ mem[k] = v; try{ localStorage.setItem(NS+k, JSON.stringify(v)); }catch(e){ if (!store.warned){ store.warned = true; setTimeout(()=>{ try{ mwLog("warn", "browser storage is full or blocked: " + e.message); }catch(_){} }, 0); } } }
+  get(k, d){ if (failed.has(k) && k in mem) return mem[k]; try{ const v = localStorage.getItem(NS+k); if (v!=null) return JSON.parse(v); }catch(e){} return (k in mem) ? mem[k] : d; },
+  set(k, v){ mem[k] = v; const j = JSON.stringify(v);
+    try{ localStorage.setItem(NS+k, j); failed.delete(k); }
+    catch(e){
+      let ok = false;
+      try{ ["secTk", "tr", "wire", "news"].forEach(c => { if (c !== k) localStorage.removeItem(NS+c); }); localStorage.setItem(NS+k, j); ok = true; }catch(_){}
+      if (ok){ failed.delete(k); setTimeout(()=>{ try{ mwLog("warn", "browser storage was full: cleared the headline and ticker caches"); }catch(_){} }, 0); }
+      else { failed.add(k); if (!store.warned){ store.warned = true; setTimeout(()=>{ try{ mwLog("warn", "browser storage is full or blocked: " + e.message); }catch(_){} }, 0); } }
+    }
+    store.full = failed.size > 0; },
+  /* what MW keeps in this browser, in KB */
+  usedKB(){ let n = 0; try{ for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (k && k.startsWith(NS)) n += k.length + (localStorage.getItem(k) || "").length; } }catch(e){} return Math.round(n / 1024); }
 };
 /* the live MW's storage, read-only: used once, when you copy your setup into the lab */
 const liveStore = { get(k){ try{ const v = localStorage.getItem("mw_"+k); return v!=null ? JSON.parse(v) : null; }catch(e){ return null; } } };
@@ -289,10 +302,10 @@ const saveSettings = ()=> store.set("settings", settings);
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt$ = (n, d=2) => (n==null||!isFinite(n)) ? "—" : (n<0?"−":"") + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmt$ = (n, d=2) => (n==null||!isFinite(n)) ? "—" : (n<0?"−":"") + "$" + nf(d).format(Math.abs(n));
 const fmtPx = E.fmtPx;   // a price: to the cent, or four decimals under $1 (so it reads like its change)
 const sgn = E.sgn;        // "+" or "−"; nothing for a figure that rounds to zero, which is neither up nor down
-const fmtS$ = (n, d=0) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmtS$ = (n, d=0) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + "$" + nf(d).format(Math.abs(n));
 const fmtPct = (n, d=2) => (n==null||!isFinite(n)) ? "—" : sgn(n, d) + Math.abs(n).toFixed(d) + "%";   // zero has no sign: "0.00%"
 const cls = n => (n==null||!isFinite(n)||n===0) ? "" : n>0 ? "up" : "down";   // exactly zero gets no color
 const cls0 = n => (n==null||!isFinite(n)||Math.abs(n) < 0.005) ? "" : n>0 ? "up" : "down";   // a dollar change of zero gets no color
@@ -328,12 +341,18 @@ const EYE_OFF = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stro
 /* ---------- time zone: market math always runs on New York time; times are SHOWN in the zone you pick ---------- */
 const ET_TZ = "America/New_York";
 const TZ_CHOICES = [["auto","This PC's time zone"],["America/New_York","Eastern (market time)"],["America/Chicago","Central"],["America/Denver","Mountain"],["America/Phoenix","Arizona"],["America/Los_Angeles","Pacific"],["America/Anchorage","Alaska"],["Pacific/Honolulu","Hawaii"],["UTC","UTC"],["Europe/London","London"]];
-const sysTz = () => { try{ return Intl.DateTimeFormat().resolvedOptions().timeZone || ET_TZ; }catch(e){ return ET_TZ; } };
-const tzName = () => { const z = settings && settings.tz; if (!z || z === "auto") return sysTz(); try{ new Intl.DateTimeFormat("en-US", {timeZone:z}); return z; }catch(e){ return sysTz(); } };
-const tzAbbr = (t = Date.now(), z = tzName()) => { try{ return new Intl.DateTimeFormat("en-US", {timeZone:z, timeZoneName:"short"}).formatToParts(new Date(t)).find(x=>x.type==="timeZoneName").value; }catch(e){ return ""; } };
-const timeStr = t => new Date(t).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit", timeZone:tzName()});
+/* formatters are costly to build, so each one is built once and reused */
+const DTF = {}; const dtf = (loc, o) => DTF[loc + JSON.stringify(o)] ||= new Intl.DateTimeFormat(loc, o);
+const NF = {}; const nf = d => NF[d] ||= new Intl.NumberFormat("en-US", {minimumFractionDigits:d, maximumFractionDigits:d});
+let sysTzV = null;   // this PC's zone; looked up again whenever the window comes back
+const sysTz = () => { if (!sysTzV){ try{ sysTzV = Intl.DateTimeFormat().resolvedOptions().timeZone || ET_TZ; }catch(e){ sysTzV = ET_TZ; } } return sysTzV; };
+document.addEventListener("visibilitychange", () => { sysTzV = null; });
+const TZ_OK = {};    // is settings.tz a zone this browser knows? checked once per value
+const tzName = () => { const z = settings && settings.tz; if (!z || z === "auto") return sysTz(); if (!(z in TZ_OK)){ try{ new Intl.DateTimeFormat("en-US", {timeZone:z}); TZ_OK[z] = true; }catch(e){ TZ_OK[z] = false; } } return TZ_OK[z] ? z : sysTz(); };
+const tzAbbr = (t = Date.now(), z = tzName()) => { try{ return dtf("en-US", {timeZone:z, timeZoneName:"short"}).formatToParts(new Date(t)).find(x=>x.type==="timeZoneName").value; }catch(e){ return ""; } };
+const timeStr = t => dtf("en-US", {hour:"numeric", minute:"2-digit", timeZone:tzName()}).format(new Date(t));
 const timeTz = t => timeStr(t) + " " + tzAbbr(t);
-const dayOf = (t, z = tzName()) => new Intl.DateTimeFormat("en-CA", {timeZone:z, year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date(t));
+const dayOf = (t, z = tzName()) => dtf("en-CA", {timeZone:z, year:"numeric", month:"2-digit", day:"2-digit"}).format(new Date(t));
 /* ---------- desktop app bridge (Tauri). In a browser all of this stays off. ---------- */
 const TAURI = window.__TAURI__ || null;
 const NATIVE = !!(TAURI && TAURI.core && TAURI.core.invoke);
@@ -342,7 +361,7 @@ const nat = {
   win: () => TAURI.window.getCurrentWindow(),
   state: null
 };
-function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"), 2200); }
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"), Math.min(6000, Math.max(2200, String(msg).length * 70))); }
 
 /* ---------- market clock (US Eastern): all of it is in engine.js and tested there ---------- */
 const etNow = () => E.etParts(Date.now());
@@ -354,15 +373,9 @@ function marketClock(now = Date.now()){ return E.marketClock(now, clockOpts()); 
 /* "every 30 s", "every 5 min" */
 const everyStr = ms => { const sec = Math.round(ms/1000); return sec < 120 ? `every ${sec} s` : `every ${Math.round(sec/60)} min`; };
 /* "2h 05m", "45m", "1d 14h" */
-function fmtLeft(ms){
-  const mins = Math.max(0, Math.ceil(ms / 60e3));
-  if (mins < 60) return mins + "m";
-  const h = Math.floor(mins / 60), mm = mins % 60;
-  if (h < 24) return h + "h " + String(mm).padStart(2, "0") + "m";
-  return Math.floor(h / 24) + "d " + (h % 24) + "h";
-}
+function fmtLeft(ms){ return ms > 0 ? E.planLeft(ms) : "0m"; }   // one style everywhere (engine.js); zero or past reads "0m"
 /* "Mon 8:30 AM" in your zone, or just the time when it's today */
-const whenStr = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dayOf(t) === dayOf(Date.now() + 864e5) ? "tomorrow " + timeStr(t) : new Date(t).toLocaleDateString("en-US", {weekday:"short", timeZone:tzName()}) + " " + timeStr(t);
+const whenStr = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dayOf(t) === dayOf(Date.now() + 864e5) ? "tomorrow " + timeStr(t) : dtf("en-US", {weekday:"short", timeZone:tzName()}).format(new Date(t)) + " " + timeStr(t);
 let mstat = store.get("mstat", null);   // Finnhub market status: {at, isOpen, holiday}
 function session(){ return E.session(Date.now(), mstat, clockOpts()); }
 /* Each refresh prices every symbol once; stretch the interval so it stays under ~45 calls a minute. */
@@ -396,13 +409,21 @@ let lastErr = "";
 /* circuit breaker (R13): after 3 failed Finnhub calls in a row, pause it for 1, 2, 4 ... up to 15 minutes
    instead of hammering a feed that is down; the Twelve Data backup covers watchlist prices meanwhile */
 let fhBreaker = {fails:0, openUntil:0, trips:0};
+/* 6.6: a stored "Finnhub paused …" message is rebuilt whenever it is shown, so its time is always the current one */
+const fhPauseText = () => "Finnhub paused " + (fhBreaker.trips ? "after repeated failures" : "at the free data limit") + "; trying again at " + timeStr(fhBreaker.openUntil) + ".";
+const errNow = m => /^Finnhub paused/.test(m || "") ? (E.breakerOpen(fhBreaker, Date.now()) ? fhPauseText() : "Finnhub was paused; trying it again now.") : m;
 async function api(path){
-  if (E.breakerOpen(fhBreaker, Date.now())) throw new Error("Finnhub paused after repeated failures; trying again at " + timeStr(fhBreaker.openUntil) + ".");
+  // 6.6: a call that never goes out doesn't use up a slot of the minute's limit, so prices come back at once after a pause
+  if (E.breakerOpen(fhBreaker, Date.now())){ RL.times.pop(); throw new Error(fhPauseText()); }
   let r;
   try{ r = await fetchT(API + path + (path.includes("?")?"&":"?") + "token=" + encodeURIComponent(settings.key)); }
   catch(e){ fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw e; }
   if (r.status===401||r.status===403) throw new Error("Finnhub didn't accept the key. Check it in Settings.");
-  if (r.status===429){ fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw new Error("Free data limit reached for this minute. Retrying shortly."); }
+  if (r.status===429){
+    // 6.6: the minute's limit, not an outage: a short pause (Retry-After when given, at most 2 minutes) that doesn't count as a trip
+    const ra = +(r.headers && r.headers.get("Retry-After")), wait = ra > 0 ? Math.min(120, ra) * 1e3 : 60e3;
+    fhBreaker = Object.assign({}, fhBreaker, {fails:0, openUntil:Math.max(fhBreaker.openUntil || 0, Date.now() + wait)});
+    throw new Error("Free data limit reached for this minute. Retrying shortly."); }
   if (!r.ok){ if (r.status >= 500) fhBreaker = E.breaker(fhBreaker, false, Date.now()); throw new Error("Data error " + r.status); }
   fhBreaker = E.breaker(fhBreaker, true, Date.now());
   const j = await r.json();
@@ -455,7 +476,7 @@ async function fastTick(){
     Object.keys(out).forEach(sym => {
       const v = E.fromSnapshot(out[sym], now);
       if (v.reg){
-        const prev = quotes[sym], same = !!(prev && prev.at && etDateOf(prev.at) === etNow().date);
+        const prev = quotes[sym], same = E.sameSession(prev, v.reg, now);
         const cand = E.mergeQuote(prev, v.reg, same);
         if (badPrint(sym, cand)) return;
         if (!prev || prev.c !== cand.c) changed = true;
@@ -488,7 +509,12 @@ function extFor(sym){
    after-hours trade once there is one, kept through the night and the weekend. Changes on the day, alerts and the
    portfolio's value stay on the regular session. */
 const lastPx = sym => { const x = extFor(sym), q = quotes[sym]; return x ? x.p : q && q.c > 0 ? q.c : null; };
-const extTag = x => x ? `<i class="xt" title="${x.ph === "pre" ? "Pre-market" : "After-hours"} trade at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX: the latest known price">${x.ph === "pre" ? "Pre" : "AH"}</i>` : "";
+/* 6.6: a pre-market or after-hours trade more than 15 minutes old shows its time, so it doesn't look live */
+const extOld = x => !!x && Date.now() - x.t > 15*60e3;
+const extAgo = x => { const m = Math.round((Date.now() - x.t) / 60e3), h = Math.floor(m / 60); return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : h ? `${h}h ${m % 60}m` : `${m}m`; };
+const extLbl = x => (x.ph === "pre" ? "Pre" : "AH") + (extOld(x) ? " " + timeStr(x.t).replace(/\s?[AP]M$/i, "") : "");
+const extOldTip = x => `Last ${x.ph === "pre" ? "pre-market" : "after-hours"} trade ${extAgo(x)} ago on IEX`;
+const extTag = x => x ? `<i class="xt${extOld(x) ? " stale" : ""}" title="${extOld(x) ? extOldTip(x) + ", at " + esc(dateTime(x.t) + " " + tzAbbr(x.t)) : `${x.ph === "pre" ? "Pre-market" : "After-hours"} trade at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX: the latest known price`}">${extLbl(x)}</i>` : "";
 
 const xaOn = ()=> !cfg.hiddenMk.includes("__xa");
 function marketSyms(){ return [...cfg.myMk, ...[...MARKETS.indices, ...MARKETS.sectors, ...MARKETS.other].map(m=>m.sym).filter(s=>!cfg.hiddenMk.includes(s)), ...(xaOn()?XASSET.map(x=>x.sym):[])]; }
@@ -499,7 +525,7 @@ const health = {ok:0, total:0, fail:[], backup:[], bad:[], badWhy:{}, err:"", at
    price and % change disagree is dropped. A big move is held for one refresh and shown once the next agrees. */
 const pendingPx = {};
 function badPrint(sym, q){
-  const prev = quotes[sym], same = prev && prev.c > 0 && prev.at && etDateOf(prev.at) === etNow().date ? prev : null;
+  const prev = quotes[sym], same = E.sameSession(prev, q, Date.now()) ? prev : null;
   const v = E.screenQuote(q, same, volOf(sym), E.BROAD.has(sym), pendingPx[sym]);
   if (v.action === "accept"){ delete pendingPx[sym]; delete health.badWhy[sym]; return false; }
   if (v.action === "hold") pendingPx[sym] = v.hold;
@@ -535,7 +561,7 @@ function sparkAdd(sym, c, day, now){
 }
 function takeQuote(sym, q, now){
   now = now || Date.now();
-  const prev = quotes[sym], day = etNow().date, same = !!(prev && prev.at && etDateOf(prev.at) === day);
+  const prev = quotes[sym], day = etNow().date, same = E.sameSession(prev, q, now);
   const m = E.mergeQuote(prev, q, same); m.at = now; quotes[sym] = m;
   pushTick(sym, m); sparkAdd(sym, m.c, day, now);
   return m;
@@ -660,7 +686,7 @@ async function loadHist(syms){
       // watchlist tickers keep ~3 months of daily bars here for the anchored VWAP and daily range; every symbol's full
       // history (up to ~5 years) goes to this PC's database for the risk figures
       const bars = watchSet.has(sym) ? allBars.slice(0, 70) : null;
-      hist[sym] = {v:5, date:today, last:vals[0], refs, sma20:avg(20), sma50:avg(50), sma100:avg(100), sma200:avg(200), vol, ve, c4, bars, n:allBars.length, src:"Twelve Data daily bars"};
+      hist[sym] = {v:5, date:today, last:vals[0], refs, sma20:avg(20), sma50:avg(50), sma100:avg(100), sma200:avg(200), vol, ve, c4, bars, n:allBars.length, tail:vals.slice(0, 8).map(v => [v.d, v.c]), src:"Twelve Data daily bars"};
       delete statsCache[sym];
       barsMem[sym] = allBars; idbPut("bars", {sym, date:today, bars:allBars}).catch(()=>{});
       if (chSym === sym) safe("chart", drawChart);
@@ -917,7 +943,7 @@ function fixedInfo(f){
   if (sym && sh > 0){ const x = fundInfo(sym, sh); if (x.live) return x; return {value: +f.value||0, live:false, err:x.err}; }
   return {value: +f.value||0, live:false};
 }
-/* "Fri 11/6" for a price's day; "today" and "yesterday" when they apply */
+/* "Fri 11/6" for a price's day; "today" when it applies */
 function navDayLabel(d){
   if (!d) return ""; const today = etNow().date;
   if (d === today) return "today";
@@ -928,6 +954,7 @@ function navNextText(x){
   if (!x || !x.live) return "";
   const due = E.navDueDate(Date.now()), t = etNow();
   if (x.date >= due) return isTradingDay(t.date) && t.mins < closeMins(t.date) ? "Today's price is set after the 4 PM ET close and is posted overnight." : "This is the latest price there is.";
+  if (due === t.date) return "Today's price (struck at the 4 PM ET close) isn't posted yet: the free feed posts fund prices overnight. MW keeps checking and shows it as soon as it's there.";
   return `The ${navDayLabel(due)} price isn't posted yet: the free feed posts fund prices overnight. MW keeps checking and shows it as soon as it's there.`;
 }
 
@@ -976,13 +1003,16 @@ async function tick(){
     loadMetrics(syms).then(()=>{ renderAll(); checkAlerts(); });
   } finally {
     busy = false; $("bRefresh").classList.remove("spin");
-    $("err").textContent = lastErr ? lastErr + (health.backup.length ? ` Using the Twelve Data backup for ${health.backup.length} symbol(s).` : "") : ""; renderAll();
+    if (tick.again){ tick.again = false; setTimeout(() => schedule(true), 0); }   // 6.6: a recovery asked for a refresh while this one ran
+    errLine(); renderAll();
     // a rejected key is shown up top (not just in the line at the bottom), with a way to fix it
     const keyBad = /didn't accept the key/.test(lastErr || "");
     $("keyBad").classList.toggle("hide", !keyBad);
     if (keyBad) $("keyBadBk").textContent = health.backup.length ? ` Meanwhile the Twelve Data backup is pricing ${health.backup.length} of your symbols.` : "";
   }
 }
+
+function errLine(){ $("err").textContent = lastErr ? errNow(lastErr) + (health.backup.length ? ` Using the Twelve Data backup for ${health.backup.length} symbol(s).` : "") : ""; }
 
 /* ---------- is MW actually watching? (R3) ----------
    Coverage = watchlist tickers with a fresh price that can alert. Under 50% for 5 minutes while the
@@ -1134,7 +1164,7 @@ function notify(list, T){
   const who = syms.length === 1 ? syms[0] : syms.length > 1 ? "these " + syms.length : "";
   const rest = list.slice(1).map(a => (a.sym||"") + (a.kind==="level" ? " (price alert)" : ""));
   b.innerHTML = esc(main.msg) + (rest.length ? `<small>+${rest.length} more: ${esc([...new Set(rest)].join(", "))}</small>` : "") +
-    `<div class="acts">${who?`<button data-snz="30">Snooze ${esc(who)} 30m</button><button data-snz="day">Mute ${esc(who)} today</button>`:""}<button data-snz="ok">OK</button></div>`;
+    `<div class="acts">${who?`<button data-snz="30" title="Your own price alerts still ring">Snooze dip alerts 30m</button><button data-snz="day" title="Your own price alerts still ring">Mute dip alerts today</button>`:""}<button data-snz="ok">OK</button></div>`;
   b.classList.remove("show"); void b.offsetWidth; b.classList.add("show");
   const now = Date.now(), hasLevel = list.some(a => a.kind === "level"), isTest = main.kind === "test";
   lastAlertAt = Date.now();
@@ -1148,23 +1178,26 @@ function notify(list, T){
     // newest (and most important) line leads; anything held earlier rides along as "+N more"
     const lines = [...body, ...takeHeld().map(h => h.msg)]; lastToast = now;
     showToast("Market alert", lines[0] + (lines.length > 1 ? `\n+${lines.length-1} more in MW` : ""), (main.id||"x") + "@" + bannerDay, true);
-  } else { heldToasts.push(...urgent.map(a => ({sym:a.sym, msg:a.msg}))); setTimeout(flushToasts, ntGapMs() - (now - lastToast) + 500); }
-  // phone: by default only "MW has a new alert" goes to the public ntfy server; tickers and prices stay on this PC (R8)
-  if (settings.ntfy) sendNtfy(E.ntfyBody(isTest ? [{msg:main.msg}] : urgent, settings.ntfyFull, APP_NAME), isTest ? "MW test" : "MW alert", "high").then(ok => {
+  } else { heldToasts.push(...urgent.map(a => ({sym:a.sym, kind:a.kind, msg:a.msg}))); setTimeout(flushToasts, ntGapMs() - (now - lastToast) + 500); }
+  // phone: by default only counts ("MW: 1 price alert, 2 dip alerts") go to the public ntfy server; tickers and prices stay on this PC (R8).
+  // It follows quiet hours (price alerts too), the pause and the pop-up gap; your own price alerts and tests always get through.
+  const phoneOk = isTest || (!quietNow("price") && !pausedNow() && (hasLevel || now - (notify.lastPhone || 0) > ntGapMs()));
+  if (settings.ntfy && phoneOk) notify.lastPhone = now;
+  if (settings.ntfy && phoneOk) sendNtfy(E.ntfyBody(isTest ? [{kind:"test", msg:main.msg}] : urgent, settings.ntfyFull, APP_NAME), isTest ? "MW test" : "MW alert", isTest ? "3" : hasLevel ? "5" : "4", main.kind === "vwap" ? "chart_with_upwards_trend" : "chart_with_downwards_trend").then(ok => {
     if (!ok && isTest) toast("The phone alert didn't go through. Check the ntfy topic");
     if (ok || !T) return;
     // the alert showed here but never reached the phone: say so on its line in the alert log
     const f = firedToday(); let hit = false; f.log.forEach(l => { if (l.t === T){ l.nd = true; hit = true; } });
     if (hit){ store.set("fired", f); safe("alert log", renderLog); } });
 }
-function sendNtfy(body, title, prio){
+function sendNtfy(body, title, prio, tag){
   if (!settings.ntfy) return Promise.resolve(true);
-  return fetchT("https://ntfy.sh/" + encodeURIComponent(settings.ntfy), {method:"POST", body, headers:{"Title":title || "MW alert", "Priority":prio || "high", "Tags":"chart_with_downwards_trend"}})
+  return fetchT("https://ntfy.sh/" + encodeURIComponent(settings.ntfy), {method:"POST", body, headers:{"Title":title || "MW alert", "Priority":prio || "high", "Tags":tag || "chart_with_downwards_trend"}})
     .then(r => { if (!r.ok){ mwLog("warn", "phone alert failed: ntfy answered " + r.status); return false; } return true; })
     .catch(e => { mwLog("warn", "phone alert failed: " + e.message); return false; });
 }
-// held lines skip tickers you have since snoozed or muted, and everything while alerts are paused
-function takeHeld(){ const h = heldToasts.splice(0); return pausedNow() ? [] : h.filter(x => !x.sym || !snoozed(x.sym)); }
+// held lines skip dip alerts for tickers you have since snoozed or muted (your own price alerts stay), and everything while alerts are paused
+function takeHeld(){ const h = heldToasts.splice(0); return pausedNow() ? [] : h.filter(x => !x.sym || x.kind === "level" || !snoozed(x.sym)); }
 function flushToasts(){
   if (!heldToasts.length || Date.now() - lastToast < ntGapMs()) return;
   const lines = takeHeld().map(h => h.msg); if (!lines.length) return; lastToast = Date.now();
@@ -1176,7 +1209,7 @@ function snooze(syms, how){
   syms.forEach(sym => settings.snooze[sym] = until);
   Object.keys(settings.snooze).forEach(k => { if (settings.snooze[k] < Date.now()) delete settings.snooze[k]; });
   const name = syms.length === 1 ? syms[0] : syms.join(", ");
-  saveSettings(); toast(how === "30" ? `${name} snoozed for 30 min` : `${name} muted for the rest of today`); renderAll();
+  saveSettings(); toast(how === "30" ? `${name} dip alerts snoozed for 30 min` : `${name} dip alerts muted for today`); renderAll();
 }
 function togglePause(){
   settings.pauseUntil = pausedNow() ? 0 : Date.now() + minsToMidnightET()*60e3;
@@ -1228,7 +1261,7 @@ function ageInfo(q){
   const fr = freshOf(q); return fr.ok ? null : {txt:"stale", why:fr.why};
 }
 const ageChip = (sym, q, off) => { const a = off ? null : ageInfo(q); return a ? `<span class="chip stale" title="${esc(a.why)}. Alerts for ${esc(sym)} wait for a fresh price.">${a.txt}</span>` : ""; };
-const extChip = sym => { const x = extFor(sym); return x ? `<span class="chip ext ${cls(x.pct)}" title="${x.ph === "pre" ? "Pre-market" : "After-hours"} trade of ${fmtPx(x.p)} at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX (Alpaca's free feed), against the close of ${fmt$(x.base)}. It's the price shown until the next trade. One exchange and thin trading, so treat it as a guide.">${x.ph === "pre" ? "Pre" : "AH"} ${fmtSh$(x.p - x.base, x.p)} ${fmtPct(x.pct,1)}</span>` : ""; };
+const extChip = sym => { const x = extFor(sym); return x ? `<span class="chip ext ${cls(x.pct)}${extOld(x) ? " stale" : ""}" title="${extOld(x) ? extOldTip(x) + ". " : ""}${x.ph === "pre" ? "Pre-market" : "After-hours"} trade of ${fmtPx(x.p)} at ${esc(dateTime(x.t) + " " + tzAbbr(x.t))} on IEX (Alpaca's free feed), against the close of ${fmt$(x.base)}. It's the price shown until the next trade. One exchange and thin trading, so treat it as a guide.">${extLbl(x)} ${fmtSh$(x.p - x.base, x.p)} ${fmtPct(x.pct,1)}</span>` : ""; };
 /* fundamentals from the daily Finnhub metrics call (no extra calls) */
 function fundHtml(sym){
   const f = (metrics[sym] || {}).f; if (!f) return "";
@@ -1402,14 +1435,15 @@ function econHeadsUp(now){
 
 /* ---------- notification preferences (6.5): Settings → Notifications ----------
    settings.nt: pricePop, gap (min between price pop-ups), vol (low/med/high), newsGap, newsMute ("AAA, BBB"),
-   econ, econKinds {kind:false}, econPre (min), econBeep, qOn, qFrom, qTo ("HH:MM" in MW's time zone), qAll (quiet hours cover price alerts too) */
-const NT_DEF = {pricePop:true, gap:5, vol:"med", newsGap:5, newsMute:"", econ:true, econKinds:{}, econPre:0, econBeep:true, qOn:false, qFrom:"12:00", qTo:"13:00", qAll:false};
+   econ, econKinds {kind:false}, econPre (min), econBeep, qOn, qFrom, qTo ("HH:MM" in MW's time zone), qAll (quiet hours cover price alerts too),
+   newsAll (6.6: news pop-ups for every line, not only E.newsTier "major" ones; not to be confused with settings.newsAll, the News list's "show every headline") */
+const NT_DEF = {pricePop:true, gap:5, vol:"med", newsGap:5, newsMute:"", econ:true, econKinds:{}, econPre:0, econBeep:true, qOn:false, qFrom:"12:00", qTo:"13:00", qAll:false, newsAll:false};
 const nt = (k, d) => { const o = settings.nt || {}; return o[k] != null ? o[k] : d != null ? d : NT_DEF[k]; };
 function ntSet(k, v){ settings.nt = Object.assign({}, settings.nt, {[k]:v}); saveSettings(); }
 /* quiet hours: a daily window in MW's time zone (it can run past midnight) */
 function quietNow(kind){
   if (!nt("qOn") || (kind === "price" && !nt("qAll"))) return false;
-  const p = new Intl.DateTimeFormat("en-GB", {hour:"2-digit", minute:"2-digit", hour12:false, timeZone:tzName()}).format(new Date()).replace(/^24/, "00");
+  const p = dtf("en-GB", {hour:"2-digit", minute:"2-digit", hour12:false, timeZone:tzName()}).format(new Date()).replace(/^24/, "00");
   const a = String(nt("qFrom")), b = String(nt("qTo"));
   return a === b ? false : a < b ? p >= a && p < b : p >= a || p < b;
 }
@@ -1467,10 +1501,11 @@ function rangeBar(lo, hi, v, loLbl, hiLbl){
   const p = Math.max(0, Math.min(100, (v-lo)/(hi-lo)*100));
   return `<div class="range"><div class="bar"><i style="left:calc(${p}% - 1px)"></i></div><div class="lbl"><span>${loLbl} ${fmtPx(lo)}</span><span>${hiLbl} ${fmtPx(hi)}</span></div></div>`;
 }
-function heatColor(p, cap){
+function heatColor(p, cap, span = 62){
   if (p == null || !isFinite(p)) return "var(--surface-2)";
-  const a = Math.min(1, Math.abs(p)/cap), pct = Math.round(18 + a*62);
-  return `color-mix(in srgb, ${p>=0?"var(--up)":"var(--down)"} ${pct}%, var(--surface-2))`;
+  p = +p.toFixed(2); if (p === 0) return "var(--surface-2)";   // 6.6: flat (0.00%) is neither up nor green
+  const a = Math.min(1, Math.abs(p)/cap), pct = Math.round(18 + a*span);
+  return `color-mix(in srgb, ${p>0?"var(--up)":"var(--down)"} ${pct}%, var(--surface-2))`;
 }
 
 /* ---------- this PC's database (IndexedDB "mwlab"): price history and recordings (older versions also kept an alert journal) ----------
@@ -1590,6 +1625,8 @@ function tapeAdd(src, what, data){
 const LIVE_SETTINGS = ["key","tdKey","alpKey","alpSec","fast","refresh","overnight","ntfy","ntfyFull","hcUrl","sound","allOff","pauseUntil","snooze",
   "theme","cvd","compact","layout","board","hideSec","collapsed","grpCollapsed","secHide","erHide","heatOrder","splash","map",
   "period","sort","bench","tz","newsTab","newsAll","liveF","newsPing","newsBeep","nt","econOpen","wireOff","secUa","trOn","chRange","chOv","fundEst","showZeroCash","sentryDsn"];
+// what a backup "with settings" carries (6.6): every preference except the data keys (they travel in _keys) and today's pause, mutes and all-off
+const BACKUP_SETTINGS = LIVE_SETTINGS.filter(k => !["key","tdKey","alpKey","alpSec","pauseUntil","snooze","allOff"].includes(k));
 function liveSetup(){
   if (!BETA) return null;
   const c = liveStore.get("cfg"), s = liveStore.get("settings");
@@ -1923,10 +1960,22 @@ function holdRow(r, P){
 }
 
 /* ---------- markets ---------- */
+/* 6.6: the 5D base is the close 5 sessions before the session the price shown belongs to, so on a weekend, a holiday
+   or before the open (when the price IS the last close) it doesn't cover only 4. Crypto trades every day: today's rule. */
+function ref5For(sym){
+  const h = hist[sym]; if (!h) return null;
+  if (!h.tail) return h.refs && h.refs["5D"] ? [h.refs["5D"].d, h.refs["5D"].c] : null;
+  const q = quotes[sym], allDays = h.tail.some(x => !isTradingDay(x[0]));
+  return E.ref5(h.tail, allDays ? etNow().date : q && q.t ? E.quoteDay(q.t * 1000) : E.lastSessionDate(Date.now()));
+}
+function refFor(sym, period){
+  if (period === "5D"){ const r = ref5For(sym); return r ? {d:r[0], c:r[1]} : null; }
+  const h = hist[sym]; return h && h.refs ? h.refs[period] : null;
+}
 function pctFor(sym, period){
   const q = quotes[sym];
   if (period === "1D") return q ? q.dp : null;
-  const h = hist[sym], ref = h && h.refs[period];
+  const h = hist[sym], ref = refFor(sym, period);
   if (ref && ref.c){ const now = q && q.c ? q.c : h.last.c; return (now/ref.c - 1)*100; }
   const m = metrics[sym], P = PERIODS.find(p=>p.k===period);
   return m && m.r && P && P.f ? (m.r[P.f] ?? m.r[period] ?? null) : null;
@@ -1935,13 +1984,13 @@ function pctFor(sym, period){
 function chgFor(sym, period){
   const q = quotes[sym], pct = pctFor(sym, period);
   if (period === "1D") return {pct, usd: chgOf(q)};
-  const h = hist[sym], ref = h && h.refs && h.refs[period], now = q && q.c > 0 ? q.c : h && h.last ? h.last.c : null;
+  const h = hist[sym], ref = refFor(sym, period), now = q && q.c > 0 ? q.c : h && h.last ? h.last.c : null;
   if (ref && ref.c > 0 && now > 0) return {pct, usd: now - ref.c};
   // no reference close on this PC (history not loaded yet): work the dollars back from the percent
   return {pct, usd: pct != null && isFinite(pct) && pct > -100 && now > 0 ? now - now / (1 + pct / 100) : null};
 }
 function refDate(period){
-  for (const s of marketSyms()){ const r = hist[s] && hist[s].refs[period]; if (r) return r.d; }
+  for (const s of marketSyms()){ const r = refFor(s, period); if (r) return r.d; }
   return null;
 }
 /* cross-asset tone (R12): a heuristic, not a signal. Each ETF's move is scored against its own normal day
@@ -1951,7 +2000,7 @@ function regime(){
   const d = sym => quotes[sym] && isFinite(quotes[sym].dp) ? quotes[sym].dp : null;
   const spy = d("SPY"), vix = d("VIXY"), hyg = d("HYG"), ief = d("IEF"), uup = d("UUP"), smh = d("SMH"), rsp = d("RSP");
   if (spy == null) return null;
-  const inp = {}; ["SPY","QQQ","VIXY","HYG","IEF","UUP","SMH","RSP"].forEach(s => { const h = hist[s]; if (d(s) != null) inp[s] = {dp:d(s), vol: h && h.vol || null, r5: h && h.c4 && quotes[s] && quotes[s].c ? (quotes[s].c / h.c4 - 1) * 100 : null}; });
+  const inp = {}; ["SPY","QQQ","VIXY","HYG","IEF","UUP","SMH","RSP"].forEach(s => { const h = hist[s]; if (d(s) != null) inp[s] = {dp:d(s), vol: h && h.vol || null, r5: (r => r && quotes[s] && quotes[s].c ? (quotes[s].c / r[1] - 1) * 100 : null)(ref5For(s))}; });
   const T = E.tone(inp, toneK);
   if (!T) return null;
   if (T.k !== toneK){ toneK = T.k; store.set("toneK", toneK); }
@@ -1986,23 +2035,24 @@ function mkFocusHtml(){
 }
 function renderMarkets(){
   const per = settings.period, cap = HEAT_CAP[per] || 15, dec = per==="1D" ? 2 : 1;
+  const span = +getComputedStyle(document.documentElement).getPropertyValue("--heat-span") || 62;   // the theme's tile-colour strength
   const vis = a => a.filter(m => !cfg.hiddenMk.includes(m.sym));
   const idx = vis(MARKETS.indices), sec = vis(MARKETS.sectors), oth = vis(MARKETS.other);
   const my = cfg.myMk.map(sym => ({sym, name:sym}));
   // breadth (R12): only the 11 S&P sector funds, which split the index without overlap
   const sec11 = sec.filter(m => SPDR11.includes(m.sym));
   const secP = sec11.map(m => pctFor(m.sym, "1D")).filter(v => v!=null);
-  const upN = secP.filter(v => v >= 0).length;
+  const upN = secP.filter(v => +v.toFixed(2) > 0).length, dnN = secP.filter(v => +v.toFixed(2) < 0).length, flatN = secP.length - upN - dnN;
   const above = sec11.filter(m => { const h = hist[m.sym], q = quotes[m.sym]; return h && h.sma50 && q && q.c; });
   const aboveN = above.filter(m => quotes[m.sym].c > hist[m.sym].sma50).length;
   const rg = xaOn() ? regime() : null;
   $("mk-sum").innerHTML = idx.slice(0,2).map((m,i)=>{ const p = pctFor(m.sym,"1D"); return `<span class="${i?"mk-nq":""}">${esc(m.name.replace(" 500","").replace(" 100",""))} <b class="${cls(p)}">${fmtPct(p,1)}</b></span>`; }).join("") +
-    (rg ? `<span class="rg ${rg.k}" title="${esc(RG_TIP + "\n\nRight now: " + (rg.why.join(", ") || "no strong signal"))}">${rg.label}</span>` : secP.length?`<span class="muted mk-up">${upN}/${secP.length} up</span>`:"");
+    (rg ? `<span class="rg ${rg.k}" title="${esc(RG_TIP + "\n\nRight now: " + (rg.why.join(", ") || "no strong signal"))}">${rg.label}</span>` : secP.length?`<span class="muted mk-up">${upN} of ${secP.length} up</span>`:"");
   const multi = sym => ["1D","5D","1M","YTD"].map(k => { const c = chgFor(sym, k); return c.pct == null ? null : `${k} ${k === "1D" ? chgTxt(c.usd, c.pct, 2, quotes[sym] && quotes[sym].c) : fmtPct(c.pct, 1)}`; }).filter(Boolean).join(" · ");
   // every tile and index cell shows the change over the chosen time frame in percent and, under it, in dollars for one share
   const tiles = arr => { let a = arr.map(m => ({...m, ...chgFor(m.sym, per)}));
     if (settings.heatOrder === "rank") a = a.sort((x,y)=>(y.pct??-1e9)-(x.pct??-1e9));
-    return a.map(m => `<button class="tile ${settings.focus===m.sym?"focus":""}" data-tile="${m.sym}" data-fx="${m.sym}" style="background:${heatColor(m.pct, cap)}" title="${esc(m.name)} (${m.sym})${quotes[m.sym] ? " " + fmtPx(quotes[m.sym].c) : ""}\n${esc(multi(m.sym))}\nClick for more.">
+    return a.map(m => `<button class="tile ${settings.focus===m.sym?"focus":""}" data-tile="${m.sym}" data-fx="${m.sym}" style="background:${heatColor(m.pct, cap, span)}" title="${esc(m.name)} (${m.sym})${quotes[m.sym] ? " " + fmtPx(quotes[m.sym].c) : ""}\n${esc(multi(m.sym))}\nClick for more.">
       <span class="n">${esc(m.name)}${erChip(m.sym)}</span><span class="b"><span class="p num">${fmtPct(m.pct, dec)}</span><span class="d num"><span class="u">${m.usd == null ? "" : fmtSh$(m.usd, quotes[m.sym] && quotes[m.sym].c)}</span><span class="t">${m.sym===m.name?"":m.sym}</span></span></span></button>`).join(""); };
   const fIdx = [...idx, ...oth, ...my].some(m => m.sym === settings.focus), fSec = !fIdx && sec.some(m => m.sym === settings.focus);
   const anyPeriod = per==="1D" || sec.some(m => pctFor(m.sym, per) != null);
@@ -2015,7 +2065,7 @@ function renderMarkets(){
     <div class="toolbar"><button class="sec-t" data-act="sectors" style="flex:1;font-size:11px;text-align:left;display:flex;align-items:center;gap:4px" title="Show or hide the sector tiles"><svg class="chev" style="width:11px;height:11px;${settings.secHide?"transform:rotate(-90deg)":""}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg>Sectors</button>
       <div class="seg" id="ordSeg"><button data-ord="fixed" class="${settings.heatOrder!=="rank"?"on":""}" title="Tiles stay in the same place">Fixed</button><button data-ord="rank" class="${settings.heatOrder==="rank"?"on":""}" title="Best to worst">Ranked</button></div><button class="rbtn secref" data-act="secref" title="Refresh every sector tile now" aria-label="Refresh sectors" ${refreshMany.busy?"disabled":""}>${refreshMany.busy?"…":"↻"}</button><button class="rbtn" data-act="map" title="Open the market map: about 200 funds in 11 panels (M)">Map</button><button class="rbtn" data-open="markets" title="Add your own tickers to the market tiles, or hide any tile (Settings → Markets)">Edit</button></div>
     ${settings.secHide ? "" : `<div class="heat">${tiles(sec)}</div>${fSec ? mkFocusHtml() : ""}`}
-    ${secP.length?`<div class="breadth" title="How many of the 11 S&amp;P sector funds (XLK to XLRE) are up today, and how many trade above their 50-day average. Chips, power grid and software are left out because they overlap those 11."><span>${upN} of ${secP.length} sectors up today${above.length?` · ${aboveN} of ${above.length} above 50-day`:""}</span><span class="bar"><i style="width:${(upN/secP.length*100).toFixed(0)}%"></i></span></div>`:""}
+    ${secP.length?`<div class="breadth" title="How many of the 11 S&amp;P sector funds (XLK to XLRE) are up today, and how many trade above their 50-day average. Chips, power grid and software are left out because they overlap those 11."><span>${upN} up · ${dnN} down${flatN ? " · " + flatN + " flat" : ""}${above.length?` · ${aboveN} of ${above.length} above 50-day`:""}</span><span class="bar"><i style="width:${(upN/secP.length*100).toFixed(0)}%"></i></span></div>`:""}
     ${erPanelHtml()}
     ${anyPeriod?"":`<div class="note">${per} isn't loaded yet. ${settings.tdKey?"History loads in the background (about 3 minutes the first time each day).":"Add a free Twelve Data key in Settings to unlock 1M, 3Y and 5Y and make every time frame exact."}</div>`}
     ${per!=="1D"&&refDate(per)?`<div class="note">${per} change since ${(d=>(+d.slice(5,7))+"/"+(+d.slice(8,10))+"/"+d.slice(2,4))(refDate(per))}</div>`:""}`;
@@ -2027,7 +2077,7 @@ function watchInfo(w){
   const sym = (w.sym||"").toUpperCase(), q = quotes[sym], m = metrics[sym] || {}, off = w.on===false || settings.allOff;
   const ended = !E.levelsLive(w, etNow().date), lv = ended ? [] : effLevels(w), useLv = w.levelsOn!==false && lv.length, px = q && q.c;
   const hitL = useLv && px ? lv.filter(L => px <= L) : [], next = useLv && px ? lv.find(L => L < px) : null;
-  const dist = next ? (px/next - 1)*100 : null, vol = volOf(sym);
+  const dist = next ? (1 - next/px)*100 : null, vol = volOf(sym);   // the fall still needed, as a share of the price now
   const red = !!(px && q.dp!=null && w.redOn!==false && w.dayDrop && q.dp <= -w.dayDrop);
   let st = hitL.length || red ? "hit" : (dist!=null && w.nearOn!==false && w.near && dist <= w.near) ? "near" : "";
   return {sym, q, m, off, lv, useLv, px, hitL, next, dist, vol, red, st, ended: ended && (w.levels||[]).length ? w.lvUntil : ""};
@@ -2056,7 +2106,7 @@ function renderWatch(){
     const parts = [];
     if (useLv && px){
       if (hitL.length) parts.push(`<span class="st hit">${levelText(I)}</span>${next ? `<span class="muted"> · </span>next ${fmtL(next)}` : ""}`);
-      else if (next) parts.push(`<span title="Your next price alert below the price now (Settings → Watchlist). The price is ${fmtPx(px - next, px)} a share (${dist.toFixed(1)}%) above it${vol ? ", about " + (dist/vol).toFixed(1) + " normal days' moves (σ) for this ticker" : ""}.">Alert <b>${fmtL(next)}</b> · <span class="st ${I.st}">${dist.toFixed(1)}% away</span>${vol && dist/vol < 15 ? `<span class="wsig"> · ${(dist/vol).toFixed(1)}σ</span>` : ""}</span>`);
+      else if (next) parts.push(`<span title="Your next price alert below the price now (Settings → Watchlist). The price would have to fall ${fmtPx(px - next, px)} a share (${dist.toFixed(1)}%) to reach it${vol ? ", about " + (dist/vol).toFixed(1) + " normal days' moves (σ) for this ticker" : ""}.">Alert <b>${fmtL(next)}</b> · <span class="st ${I.st}">${dist.toFixed(1)}% below</span>${vol && dist/vol < 15 ? `<span class="wsig"> · ${(dist/vol).toFixed(1)}σ</span>` : ""}</span>`);
       else parts.push(`<span class="muted">Below all your price alerts</span>`);
     }
     if (I.red) parts.push(`<span class="st hit">Red day ${fmtPct(q.dp,1)}</span>`);
@@ -2071,7 +2121,7 @@ function renderWatch(){
     const flags = heldChip(sym) + ageChip(sym, q, off) + extChip(sym)
       + (I.ended && !off ? `<span class="chip" title="The price alerts for ${esc(sym)} were set to end on ${esc(I.ended)}. Change or clear the date in Settings → Watchlist.">alerts ended</span>` : "")
       + (insane.length ? `<span class="chip flag" title="${esc(insane.map(fmtL).join(", "))} ${insane.length > 1 ? "are" : "is"} more than 3x away from today's price. A stock split, or a typo? Check Settings → Watchlist.">check alerts</span>` : "");
-    const right = `<span class="r">${flags}${vwd!=null?`<span class="num" title="Price vs today's VWAP (${fmtPx(sv.vw)}), the average price paid today weighted by volume. Under it, sellers have the upper hand today; climbing back over it after a drop often means the selling has paused.">VWAP <b class="${cls(vwd)}">${fmtPct(vwd,1)}</b></span>`:""}${rel!=null && !x?`<span class="num vsb" title="Today's move minus ${esc(bench)}'s: separates a sector-wide dip from a stock-specific drop">vs ${esc(bench)} <b class="${cls(rel)}">${fmtPct(rel,1)}</b></span>`:""}${fromHi!=null?`<span class="num" title="How far the price is from its 52-week high of ${fmtPx(m.hi)}: ${fmtPx(Math.abs(m.hi - px), px)} a share">52w high <b class="${fromHi>0?"down":""}">${sgn(-fromHi, 1)}${Math.abs(fromHi).toFixed(1)}%</b></span>`:""}${off?`<span class="chip">alerts off</span>`:sn?`<span class="chip" title="Snoozed until ${timeStr(settings.snooze[sym])}">snoozed</span>`:""}<span class="wexp" aria-hidden="true" title="${openRows.has("w:"+sym) ? "Hide details (Esc)" : "Show details"}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg></span></span>`;
+    const right = `<span class="r">${flags}${vwd!=null?`<span class="num" title="Price vs today's VWAP (${fmtPx(sv.vw)}), the average price paid today weighted by volume. Under it, sellers have the upper hand today; climbing back over it after a drop often means the selling has paused.">VWAP <b class="${cls(vwd)}">${fmtPct(vwd,1)}</b></span>`:""}${rel!=null && !x?`<span class="num vsb" title="Today's move minus ${esc(bench)}'s: separates a sector-wide dip from a stock-specific drop">vs ${esc(bench)} <b class="${cls(rel)}">${fmtPct(rel,1)}</b></span>`:""}${fromHi!=null?`<span class="num" title="How far the price is from its 52-week high of ${fmtPx(m.hi)}: ${fmtPx(Math.abs(m.hi - px), px)} a share">52w high <b class="${fromHi>0?"down":""}">${sgn(-fromHi, 1)}${Math.abs(fromHi).toFixed(1)}%</b></span>`:""}${off?`<span class="chip">alerts off</span>`:sn?`<span class="chip" title="Your own price alerts still ring">dip alerts muted until ${timeStr(settings.snooze[sym])}</span>`:""}<span class="wexp" aria-hidden="true" title="${openRows.has("w:"+sym) ? "Hide details (Esc)" : "Show details"}"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6l4 4 4-4"/></svg></span></span>`;
     const open = openRows.has("w:"+sym);
     let det = "";
     if (open){
@@ -2081,7 +2131,7 @@ function renderWatch(){
       det = `<div class="wdet num">
         <div class="wtabs" role="tablist">${keys.map(k => `<button role="tab" data-wtab="${k}" aria-selected="${k === cur}" class="${k === cur ? "on" : ""}">${NAMES[k]}</button>`).join("")}</div>
         <div class="wpane">${cur ? T[cur].join("") : `<span class="muted">No details yet.</span>`}</div>
-        <div class="wacts"><button class="rbtn" data-chart="${esc(sym)}" title="Candles with averages, your price alerts and past report days (G)">Chart</button><button class="rbtn" data-walerts="${esc(sym)}" title="Open Settings → Watchlist at ${esc(sym)}: its price alerts and dip rules">Edit alerts</button><button class="rbtn" data-ref="${esc(sym)}" title="Refresh just ${esc(sym)}">↻ Refresh</button>${off?"":`<button class="rbtn" data-snzsym="${esc(sym)}" data-how="30">Snooze 30m</button><button class="rbtn" data-snzsym="${esc(sym)}" data-how="day">Mute today</button>`}<button class="rbtn" data-wmove="${esc(sym)}:top" title="Put ${esc(sym)} first on your watchlist">⤒ Top</button><button class="rbtn" data-wmove="${esc(sym)}:up" title="Move up one (Alt+↑)" aria-label="Move up">↑</button><button class="rbtn" data-wmove="${esc(sym)}:down" title="Move down one (Alt+↓)" aria-label="Move down">↓</button><button class="rbtn wrm" data-wrm="${esc(sym)}" title="Take ${esc(sym)} off your watchlist (Delete). Undo shows on the list for 12 seconds.">Remove</button>${closeBtn(`data-wclose="${esc(sym)}"`)}</div>
+        <div class="wacts"><button class="rbtn" data-chart="${esc(sym)}" title="Candles with averages, your price alerts and past report days (G)">Chart</button><button class="rbtn" data-walerts="${esc(sym)}" title="Open Settings → Watchlist at ${esc(sym)}: its price alerts and dip rules">Edit alerts</button><button class="rbtn" data-ref="${esc(sym)}" title="Refresh just ${esc(sym)}">↻ Refresh</button>${off?"":`<button class="rbtn" data-snzsym="${esc(sym)}" data-how="30" title="Snooze ${esc(sym)}'s dip alerts for 30 minutes. Your own price alerts still ring.">Snooze 30m</button><button class="rbtn" data-snzsym="${esc(sym)}" data-how="day" title="Mute ${esc(sym)}'s dip alerts for the rest of today. Your own price alerts still ring.">Mute today</button>`}<button class="rbtn" data-wmove="${esc(sym)}:top" title="Put ${esc(sym)} first on your watchlist">⤒ Top</button><button class="rbtn" data-wmove="${esc(sym)}:up" title="Move up one (Alt+↑)" aria-label="Move up">↑</button><button class="rbtn" data-wmove="${esc(sym)}:down" title="Move down one (Alt+↓)" aria-label="Move down">↓</button><button class="rbtn wrm" data-wrm="${esc(sym)}" title="Take ${esc(sym)} off your watchlist (Delete). Undo shows on the list for 12 seconds.">Remove</button>${closeBtn(`data-wclose="${esc(sym)}"`)}</div>
       </div>`;
     }
     const armed = armedRules(w, I), pulse = firedAt[sym] && Date.now() - firedAt[sym] < 4000;
@@ -2107,7 +2157,7 @@ function renderWatch(){
   // compact strip: same order as the Watchlist (your drag order), so rows don't jump around between refreshes
   const rows = cfg.watch.map(watchInfo);
   $("strip").innerHTML = rows.map(I => !I.px ? `<div class="srow num"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span class="muted">—</span><span></span><span></span><span class="d">waiting</span></div>` : `<div class="srow num"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span data-fx="${esc(I.sym)}">${fmtPx(lastPx(I.sym) || I.px)}</span><span class="${cls(I.q.dp)}" title="${esc(I.sym)} ${dayWord()}, for one share">${fmtSh$(chgOf(I.q), I.px)}</span><span class="${cls(I.q.dp)}">${fmtPct(I.q.dp,1)}</span>
-    <span class="d ${I.hitL.length||I.red?"hit":I.st}"${!I.hitL.length && I.next ? ` title="${esc(I.sym)} is ${I.dist.toFixed(1)}% above your next price alert, ${fmtL(I.next)}"` : ""}>${I.hitL.length ? levelText(I, true) : I.next ? `${I.dist.toFixed(1)}%<span class="lv"> → ${fmtL(I.next)}</span>` : I.red ? "red day" : "—"}</span></div>`).join("") || `<div class="muted" style="grid-column:1/-1;font-size:11.5px">No tickers on your watchlist yet.</div>`;
+    <span class="d ${I.hitL.length||I.red?"hit":I.st}"${!I.hitL.length && I.next ? ` title="${esc(I.sym)} would have to fall ${I.dist.toFixed(1)}% to reach your next price alert, ${fmtL(I.next)}"` : ""}>${I.hitL.length ? levelText(I, true) : I.next ? `${I.dist.toFixed(1)}%<span class="lv"> → ${fmtL(I.next)}</span>` : I.red ? "red day" : "—"}</span></div>`).join("") || `<div class="muted" style="grid-column:1/-1;font-size:11.5px">No tickers on your watchlist yet.</div>`;
   flashPass($("strip"), "st"); stripFit();
 }
 /* an account header never cuts the small label after its name ("12 holdings", "as of 11/9"): in a window with no
@@ -2181,7 +2231,7 @@ document.addEventListener("submit", e => { if (e.target.id !== "wAdd") return; e
 function renderLog(){
   const f = firedToday();
   $("log-sum").innerHTML = f.log.length ? `<span>${f.log.length} today</span>` : `<span class="muted">none yet</span>`;
-  $("log-body").innerHTML = f.log.length ? f.log.slice(0,40).map(l=>`<div ${l.quiet?'class="muted" title="Logged quietly: this ticker alerted in the last 15 min"':""}><time>${timeStr(l.t)}</time><span>${esc(l.msg)}${l.nd ? ` <em class="chip stale" title="This alert showed here, but the phone alert didn't go through (ntfy didn't answer). Check the topic in Settings → General.">phone: not sent</em>` : ""}</span></div>`).join("") : `<div class="muted">No alerts yet today.</div>`;
+  $("log-body").innerHTML = f.log.length ? f.log.slice(0,40).map(l=>`<div ${l.quiet?'class="muted" title="Logged quietly: this ticker alerted in the last 15 min"':""}><time>${timeStr(l.t)}</time><span>${esc(l.msg)}${l.nd ? ` <em class="chip stale" title="This alert showed here, but the phone alert didn't go through (ntfy didn't answer). Check the topic in Settings → Notifications → Phone.">phone: not sent</em>` : ""}</span></div>`).join("") : `<div class="muted">No alerts yet today.</div>`;
 }
 /* where a price came from, for tooltips (R19) */
 function srcLine(q, x){
@@ -2192,24 +2242,29 @@ function srcLine(q, x){
 }
 
 /* ---------- frame ---------- */
-const dateTime = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : new Date(t).toLocaleDateString("en-US", {weekday:"short", month:"numeric", day:"numeric", timeZone:tzName()}) + " " + timeStr(t);
+const dateTime = t => dayOf(t) === dayOf(Date.now()) ? timeStr(t) : dtf("en-US", {weekday:"short", month:"numeric", day:"numeric", timeZone:tzName()}).format(new Date(t)) + " " + timeStr(t);
 function dataState(){
   const ses = session(), ms = refreshMs(), age = lastUpdate ? Date.now() - lastUpdate : Infinity;
   if (ses.s === "unknown") return {k:"bad", why:"Market calendar expired; alerts are off"};
   if (!settings.key) return {k:"bad", why:"No market-data key yet"};
+  if (store.full) return {k:"bad", why:"Browser storage is full"};
   if (health.at && health.total && health.ok === 0) return {k:"bad", why:"No prices came back on the last refresh"};
   if (ses.s === "open" && watchSt && watchSt.state === "blind") return {k:"bad", why:"Not watching: too few fresh prices"};
+  if (E.breakerOpen(fhBreaker, Date.now())) return {k:"stale", why:"Finnhub paused until " + timeStr(fhBreaker.openUntil) + (alpOn() && !alpSt.err ? "; Alpaca still updating prices" : "")};
+  if (ses.s === "ext" && alpOn() && !document.hidden && (alpSt.err || (alpSt.at && Date.now() - alpSt.at > 3*60e3))) return {k:"stale", why:"Pre-market/after-hours prices stopped" + (alpSt.err ? ": " + alpSt.err : "")};
   if (ses.s === "open" && ms && age > Math.max(2*ms, 3*60e3)) return {k:"stale", why:`Prices are ${Math.round(age/60000)} min old`};
   if (health.fail.length) return {k:"stale", why:`${health.fail.length} symbol(s) didn't update`};
   return {k:"ok", why:""};
 }
-/* status pill: open → time left to the close; otherwise → time to the next open */
+/* status pill: open → time left to the close; otherwise → the session's name (the radar's words) and the next open */
 function clockText(mc, now = Date.now(), short = false){
   if (mc.ph === "unknown") return short ? "Calendar?" : "Calendar expired";
   const left = mc.until - now;
   if (mc.ph === "open") return (short ? "" : "Open · ") + fmtLeft(left) + " left";
-  if (left < 24*3600e3) return (short ? "Opens " : "Opens in ") + fmtLeft(left);
-  return short ? "Opens " + new Date(mc.until).toLocaleDateString("en-US", {weekday:"short", timeZone:tzName()}) : "Opens " + whenStr(mc.until);
+  if (mc.ph === "after" && mc.extEnds) return (short ? "AH" : "After hours") + " · to " + timeStr(mc.extEnds);
+  const name = short ? ({pre:"Pre", after:"AH", overnight:"Night", pause:"Pause"}[mc.ph] || mc.label) : mc.label;
+  if (left < 24*3600e3) return name + " · " + (short ? "" : "opens in ") + fmtLeft(left);
+  return name + " · " + (short ? dtf("en-US", {weekday:"short", timeZone:tzName()}).format(mc.until) : "opens " + whenStr(mc.until));
 }
 function clockSentence(mc, now = Date.now()){
   if (mc.ph === "unknown") return "MW's market calendar ends " + E.CAL_VALID_TO + ", so it can't tell when the market is open. Alerts are off.";
@@ -2226,6 +2281,7 @@ function renderPill(ses = session(), ds = dataState()){
 }
 function renderFrame(){
   const ses = session(), ds = dataState();
+  if (/^Finnhub paused/.test(lastErr)) errLine();
   $("mkt").className = "pill " + (ses.s==="open"?"open":ses.s==="ext"?"ext":"") + (ds.k!=="ok" ? " " + ds.k : "");
   const ageMin = lastUpdate ? Math.round((Date.now()-lastUpdate)/60000) : 0;
   renderPill(ses, ds);
@@ -2238,6 +2294,8 @@ function renderFrame(){
   const p = $("paused");
   p.classList.toggle("show", !!pausedNow());
   if (pausedNow()) p.innerHTML = `<span>Alerts paused for the rest of today</span><button data-act="resume">Resume</button>`;
+  const sf = $("storeFull");
+  if (sf){ sf.classList.toggle("show", !!store.full); if (store.full && !sf.innerHTML) sf.innerHTML = `<span>Storage is full: changes aren't being saved. Settings → Diagnostics.</span><button data-act="storefull">Open</button>`; }
   $("mPauseLbl").textContent = pausedNow() ? "Resume alerts" : "Pause alerts today";
   if (!$("statusPop").classList.contains("hide")) renderStatus();
 }
@@ -2282,12 +2340,12 @@ function renderStatus(){
       return kv("Fund prices", `${fs.length} fund${fs.length > 1 ? "s" : ""}, priced ${esc(navDayLabel(d))}` + (behind ? ` · ${esc(navDayLabel(E.navDueDate(now)))} not posted yet` : "") + (at ? ` · checked ${timeStr(at)}` : "")); })()}
     ${kv("Translation", !trOn() ? "off" : `${trSt.ok} this session${trSt.via ? " · " + esc(trSt.via) : ""}${trQ.length ? " · " + trQ.length + " waiting" : ""}${trSt.err ? " · ⚠ " + esc(trSt.err) : ""}`)}
     ${kv("Live wire", WIRE_SRC.filter(x => wireOn(x.k) && wireAvail(x)).map(x => esc(x.b) + ": " + esc(wireHealth(x).t)).join(" · ") || (NATIVE ? "desktop app 1.3 needed" : "Alpaca/Finnhub keys needed"))}
-    ${news.at ? kv("News", `${newsItems().length} headline${newsItems().length === 1 ? "" : "s"} · updated ${timeStr(news.at)}` + (news.err ? ` · ⚠ ${esc(news.err)}` : "")) : ""}
+    ${news.at ? kv("News", `${newsItems().length} headline${newsItems().length === 1 ? "" : "s"} · updated ${timeStr(news.at)}` + (news.err ? ` · ⚠ ${esc(errNow(news.err))}` : "")) : ""}
     ${settings.tdKey ? kv("Twelve Data today", budgetHtml(L, ses)) : kv("Twelve Data", "no key")}
     ${(()=>{ const L = E.econEvents(now - 3*864e5, now).filter(ev => econShort(ev.k, ev.d)).pop(); return L ? kv("Last release", `${esc(L.name)} ${esc(econShort(L.k, L.d))} · ${esc(whenStr(L.t))}`) : ""; })()}
     ${(()=>{ const M = E.nextMacro(now, 3); return M.expired ? kv("Coming up", "Fed and inflation dates ended " + E.MACRO_VALID_TO) : M.list.length ? kv("Coming up", M.list.map(x => `${esc(x.name)} ${esc(macroWhen(x.t))}`).join("<br>")) : ""; })()}
     ${settings.hcUrl ? kv("Healthchecks", health.hc ? (health.hc.err ? "ping failed: " + esc(health.hc.err) : `pinged ${timeStr(health.hc.at)}${health.hc.fail ? " (reported a problem)" : ""}`) : "pings while the market is open") : ""}
-    ${lastErr ? `<div class="err" style="margin:6px 0 0">${esc(lastErr)}</div>` : ""}`;
+    ${lastErr ? `<div class="err" style="margin:6px 0 0">${esc(errNow(lastErr))}</div>` : ""}`;
 }
 /* one Twelve Data budget for the day, split by feature (R13) */
 const BUDGET_NAMES = {hist:"history", vwap:"VWAP", backup:"backup quotes", nav:"fund prices", intraday:"intraday charts", chart:"chart window", xcheck:"cross-checks", other:"other"};
@@ -2322,11 +2380,11 @@ document.addEventListener("visibilitychange", ()=>{ document.hidden ? snapLook()
 let trayLast = "";
 function updateTray(){
   if (!NATIVE) return;
-  const P = portfolioCalc(), parts = ["MW · " + (m => m.ph === "unknown" ? "calendar expired" : m.ph === "open" ? "closes in " + fmtLeft(m.until - Date.now()) : "opens " + (m.until - Date.now() < 24*3600e3 ? "in " + fmtLeft(m.until - Date.now()) : whenStr(m.until)))(marketClock())];
+  const P = portfolioCalc(), parts = ["MW · " + (m => m.ph === "unknown" ? "calendar expired" : clockText(m, Date.now(), true))(marketClock())];
   if (cfg.holdings.length && Object.keys(quotes).length) parts.push(hid() ? `Portfolio ${fmtPct(P.dayPct)}` : `${fmt$(P.total,0)} ${fmtPct(P.dayPct)}`);
   const b = quotes[settings.bench]; if (b) parts.push(`${settings.bench} ${chgTxt(chgOf(b), b.dp, 1, b.c)}`);
   const near = cfg.watch.map(watchInfo).filter(I => I.px && (I.hitL.length || I.dist!=null)).sort((a,b)=>(a.hitL.length?-1e9:a.dist)-(b.hitL.length?-1e9:b.dist))[0];
-  if (near) parts.push(near.hitL.length ? `${near.sym} ${levelText(near, true)}` : `${near.sym} ${near.dist.toFixed(1)}% to ${fmtL(near.next)}`);
+  if (near) parts.push(near.hitL.length ? `${near.sym} ${levelText(near, true)}` : `${near.sym} ${near.dist.toFixed(1)}% above ${fmtL(near.next)}`);
   const ds = dataState(); if (ds.k !== "ok") parts.push(ds.why);
   if (pausedNow()) parts.push("alerts paused");
   const alert = (firedToday().unseen || 0) > 0, stale = ds.k !== "ok", paused = !!pausedNow(), tip = parts.join(" · "), key = [tip, alert, stale, paused].join("|");
@@ -2581,6 +2639,7 @@ document.addEventListener("click", e=>{
   if (e.target.closest("[data-grip]")){ e.stopPropagation(); return; }
   const sz = e.target.closest("[data-snzsym]"); if (sz){ e.stopPropagation(); snooze(sz.dataset.snzsym, sz.dataset.how); return; }
   if (e.target.closest("[data-act=resume]")){ togglePause(); return; }
+  if (e.target.closest("[data-act=storefull]")){ openSheet("diag"); return; }
   { const nr = e.target.closest("[data-navref]"); if (nr){ e.stopPropagation(); const sym = nr.dataset.navref, had = (navs[sym] || {}).date; toast("Checking " + sym + "…");
       loadNav(sym, true).then(()=>{ const n = navs[sym] || {}; toast(n.err ? "Couldn't update " + sym + ": " + n.err : !n.nav ? "No price for " + sym + " yet" : n.date === had ? `${sym}: still the ${navDayLabel(n.date)} price (${fmt$(n.nav)}). The next one isn't posted yet.` : `${sym} ${fmt$(n.nav)} for ${navDayLabel(n.date)}`); }); return; } }
   const rm = e.target.closest("[data-wrm]"); if (rm){ e.stopPropagation(); watchRemove(rm.dataset.wrm); return; }
@@ -2662,7 +2721,7 @@ document.addEventListener("keydown", e=>{
     e.preventDefault(); const rows = [...document.querySelectorAll("[data-row]")].filter(r => r.offsetParent !== null), i = rows.indexOf(e.target);
     const to = rows[e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
     if (to){ to.focus(); to.scrollIntoView({block:"nearest"}); } return; }
-  if (rowK.startsWith("w:") && (e.key === "Delete" || e.key === "Backspace")){
+  if (rowK.startsWith("w:") && e.key === "Delete"){
     e.preventDefault(); const rows = [...document.querySelectorAll('[data-row^="w:"]')].filter(r => r.offsetParent !== null), i = rows.indexOf(e.target), nx = rows[i + 1] || rows[i - 1];
     const sym = rowK.slice(2), nk = nx && nx.dataset.row; watchRemove(sym); toast(sym + " removed · Undo is on the watchlist"); if (nk) refocus(nk); return; }
   if (k==="g" && rowK){ const s = rowK.startsWith("n:") ? ((newsItems().find(x => x.id === rowK.slice(2)) || {syms:[]}).syms[0]) : rowK.split(":")[1]; if (s) openChart(s); return; }
@@ -2753,7 +2812,7 @@ function showTab(tab){
       <div id="keyRes" class="note" style="white-space:pre-line"></div>
       <p class="note">Data use: Finnhub allows 60 calls a minute with no daily cap. Twelve Data allows 800 credits a day, shared out between history, VWAP, backups, fund prices and checks so no one feature can use it all; ${tdBudget().n} used today. Alpaca allows 200 calls a minute; fast prices use 12. Click the status pill for the breakdown.</p>
       ${liveSetup() ? `<div class="callout" style="margin-top:12px"><b>Copy your setup from MW</b>MW keeps its own settings. This copies your holdings, watchlist, keys and preferences from the MW in this browser. MW itself is not changed.<div style="margin-top:8px"><button class="btn" id="sImport">Copy from MW</button></div></div>` : ""}
-      <p class="note" style="margin-top:14px">Shortcuts: Ctrl+K find a ticker or command · G chart the focused row · R refresh · C compact · A mark alerts seen · P pause alerts · H hide or show amounts · / add a ticker · N news · E economic results · O open the focused headline · 1–5 jump to a section · ↑ ↓ move between rows · Alt+↑ ↓ reorder the watchlist · Delete take a ticker off the watchlist · , settings · Esc close${NATIVE?" or hide to tray · T keep on top":""}. ${esc(verLine())}.</p>`;
+      <p class="note" style="margin-top:14px">Shortcuts: Ctrl+K find a ticker or command · G chart the focused row · R refresh · C compact · A mark alerts seen · P pause alerts · H hide or show amounts · / add a ticker · N news · E economic results · O open the focused headline · M market map · 1–${secOrder().length} jump to a section · 1–6 time frame in the chart or map · ↑ ↓ move between rows · Alt+↑ ↓ reorder the watchlist · Delete take a ticker off the watchlist · , settings · Esc close${NATIVE?" or hide to tray · T keep on top":""}. ${esc(verLine())}.</p>`;
     if ($("sChannel")) $("sChannel").onclick = ()=> onBeta() ? leaveBeta() : joinBetaHere();
     if ($("sBeta")) $("sBeta").onclick = ()=>{
       try{ localStorage.setItem("mw_channel", "beta"); localStorage.removeItem("mw_betaTry"); localStorage.removeItem("mw_betaOk"); }catch(e){ toast("This browser blocks storage, so the beta can't be turned on"); return; }
@@ -2872,7 +2931,7 @@ function showTab(tab){
             <label title="Once a day: each price alert can fire once per day. Once: it fires one time, then MW takes it off the list. Every cross: it fires each time the price comes back down through it, at least 30 minutes apart and only after a 0.3% climb back above.">Price alerts repeat</label><span><select data-s="lvRepeat"><option value="" ${!w.lvRepeat?"selected":""}>once a day</option><option value="once" ${w.lvRepeat==="once"?"selected":""}>once, then remove</option><option value="cross" ${w.lvRepeat==="cross"?"selected":""}>every cross</option></select></span>
             <label title="Price alerts for this ticker stop after this day. Leave empty to keep them on.">Price alerts end after</label><span><input type="date" data-s="lvUntil" value="${esc(w.lvUntil||"")}" style="width:auto"></span>
             <label title="Off unless you turn it on. Alerts when the price has dropped well under today's VWAP and then climbs back over it. Uses about 40 Twelve Data credits a day per ticker (first 8 tickers), from VWAP's share of the day's budget."><input type="checkbox" data-k="vwapOn" ${w.vwapOn===true?"checked":""}> VWAP reclaim after a flush</label><span class="muted" style="font-size:11px">${settings.tdKey ? "Alert + VWAP on the row" : "Needs a Twelve Data key"}</span>
-            <label title="A quiet note when the price gets this close to your next price alert"><input type="checkbox" data-k="nearOn" ${ck("nearOn")}> Heads-up within</label><span><input type="number" step="0.5" min="0" data-n="near" value="${w.near??1.5}"> % of a price alert</span>
+            <label title="A quiet note when the price is within this many percent of falling to your next price alert"><input type="checkbox" data-k="nearOn" ${ck("nearOn")}> Heads-up within</label><span><input type="number" step="0.5" min="0" data-n="near" value="${w.near??1.5}"> % of falling to the alert</span>
           </div></div>`; }).join("")}</div>
       <datalist id="grpNames">${[...new Set(cfg.watch.map(w => w.grp).filter(Boolean))].map(g => `<option value="${esc(g)}">`).join("")}</datalist>
       <div style="display:flex;gap:6px;margin-top:4px"><input id="aSym" placeholder="Add a ticker, e.g. NVDA" maxlength="10" style="flex:1;text-transform:uppercase"><button class="btn primary" id="aAdd">Add</button></div>
@@ -2986,6 +3045,7 @@ function showTab(tab){
       <div class="nt-sec"><h5>News</h5>
         <div class="row2"><div class="field"><label for="nwPing">Pop-up for breaking news about</label>${sel("nwPing", [["mine", "Holdings and watchlist"], ["hold", "Holdings only"], ["off", "Off"]], settings.newsPing)}</div>
         <div class="field"><label for="nNewsGap">One pop-up per ticker every</label>${sel("nNewsGap", [[1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]], nt("newsGap"))}</div></div>
+        <div class="field" style="margin-top:8px"><label for="nNewsAll">Which headlines pop up</label>${sel("nNewsAll", [["0", "Important ones only"], ["1", "Every headline"]], nt("newsAll") ? "1" : "0")}<p>Insider trades, conference appearances and routine filings don't pop up; they still show in News.</p></div>
         ${chk("nwBeep", settings.newsBeep !== false, "Soft beep with it")}
         <div class="field" style="margin-top:8px"><label for="nMute">Never pop up news for these tickers</label><input id="nMute" value="${esc(nt("newsMute"))}" placeholder="e.g. ABC, XYZ" spellcheck="false" autocomplete="off"><p>Their news still shows in the News section. Separate tickers with commas.</p></div></div>
       <div class="nt-sec"><h5>Economic releases</h5>
@@ -2998,10 +3058,10 @@ function showTab(tab){
         ${chk("nQOn", nt("qOn"), "Quiet every day from")} <span class="nt-q"><input type="time" id="nQFrom" value="${esc(nt("qFrom"))}"> to <input type="time" id="nQTo" value="${esc(nt("qTo"))}"> <span class="muted">${esc(tzAbbr())}</span></span>
         ${chk("nQAll", nt("qAll"), "Price alerts too (otherwise only news and economic pop-ups go quiet)")}
         <p class="note" style="margin-top:4px">${quietNow("news") ? "<b>Quiet right now.</b> " : ""}Quiet means no pop-up and no sound; the window still shows everything. Separate from this, news and economic pop-ups only come in pre-market and regular hours on trading days (4:00 AM ET to the close), never after hours, overnight, weekends or holidays.</p></div>
-      <div class="nt-sec"><h5>Muted tickers</h5>${sn.length ? `<div class="nt-mute">${sn.map(k => `<span class="nt-chip">${esc(k)} <small class="muted">until ${esc(whenStr(settings.snooze[k]))}</small><button class="rbtn" data-unsnz="${esc(k)}" title="Unmute ${esc(k)}">✕</button></span>`).join("")}</div>` : `<p class="note" style="margin:0">None. Snooze or mute a ticker from its alert banner; per-ticker alert rules are in Settings → Watchlist.</p>`}</div>
+      <div class="nt-sec"><h5>Muted tickers</h5>${sn.length ? `<div class="nt-mute">${sn.map(k => `<span class="nt-chip">${esc(k)} <small class="muted">dip alerts muted until ${esc(whenStr(settings.snooze[k]))}</small><button class="rbtn" data-unsnz="${esc(k)}" title="Unmute ${esc(k)}">✕</button></span>`).join("")}</div>` : `<p class="note" style="margin:0">None. Snooze or mute a ticker from its alert banner or its watchlist row; your own price alerts still ring. Per-ticker alert rules are in Settings → Watchlist.</p>`}</div>
       <div class="nt-sec"><h5>Phone</h5>
         <div class="field"><label for="sNtfy">Phone alerts (optional)</label><input id="sNtfy" type="text" value="${esc(settings.ntfy)}" placeholder="ntfy topic, e.g. mk-dips-8x2q (hard to guess)" spellcheck="false" autocomplete="off">
-        <p>Install the free ntfy app and subscribe to the same name to get price alerts on your phone. ntfy.sh topics are public: anyone who guesses the name can read them, so by default the phone only gets "${esc(APP_NAME)} has a new alert", never tickers, prices or levels.</p>
+        <p>Install the free ntfy app and subscribe to the same name to get price alerts on your phone. ntfy.sh topics are public: anyone who guesses the name can read them, so by default the phone only gets counts like "${esc(APP_NAME)}: 1 price alert, 2 dip alerts", never tickers, prices or levels. The phone follows quiet hours (with "Price alerts too") and the pop-up gap above; a price alert you set yourself always gets through.</p>
         ${chk("sNtfyFull", settings.ntfyFull, "Send the full alert text to my phone (tickers and prices)")}</div></div>
       <div class="nt-sec"><h5>Recent pop-ups</h5>${log.length ? `<div class="nt-log">${log.slice(0, 15).map(l => `<div class="${l.held ? "held" : ""}" title="${esc(l.body)}"><time>${esc(whenStr(l.t))}</time><i class="nt-k ${esc(l.kind)}">${esc(KB[l.kind] || l.kind.toUpperCase())}</i><span><b>${esc(l.title)}</b> ${esc(l.body.split("\n")[0])}${l.held ? ` <em class="muted">(kept quiet)</em>` : ""}</span></div>`).join("")}</div>` : `<p class="note" style="margin:0">No pop-ups yet.</p>`}</div>`;
     const save = (msg) => { saveSettings(); if (msg) toast(msg); };
@@ -3014,6 +3074,7 @@ function showTab(tab){
       if (id === "nGap"){ ntSet("gap", +t.value); toast("Saved"); return; }
       if (id === "nwPing"){ settings.newsPing = t.value; save("Saved"); return; }
       if (id === "nNewsGap"){ ntSet("newsGap", +t.value); toast("Saved"); return; }
+      if (id === "nNewsAll"){ ntSet("newsAll", t.value === "1"); toast("Saved"); return; }
       if (id === "nwBeep"){ settings.newsBeep = t.checked; save("Saved"); return; }
       if (id === "nMute"){ ntSet("newsMute", t.value.toUpperCase().split(/[\s,;]+/).filter(x => /^[A-Z0-9.\-]{1,10}$/.test(x)).join(", ")); t.value = nt("newsMute"); toast("Saved"); return; }
       if (id === "nEcon"){ ntSet("econ", t.checked); toast(t.checked ? "Economic release pop-ups on" : "Economic release pop-ups off"); return; }
@@ -3072,7 +3133,8 @@ function showTab(tab){
         <div class="kvs">
           <span>Errors this session</span><b style="color:${errCount?"var(--warn)":"inherit"}">${errCount}</b>
           <span>Last price update</span><b>${lastUpdate ? dateTime(lastUpdate) : "—"}</b>
-          <span>Data</span><b>${esc(health.err || (health.total ? health.ok + " of " + health.total + " prices" : "—"))}</b>
+          <span>Data</span><b>${esc(errNow(health.err) || (health.total ? health.ok + " of " + health.total + " prices" : "—"))}</b>
+          <span>Storage used</span><b style="color:${store.full?"var(--down)":"inherit"}">${store.usedKB()} KB${store.full ? " · full: changes aren't being saved" : ""}</b>
         </div></div>
       <div class="field"><label>Log</label><p>What MW did and any errors, newest at the bottom. Times in the log are UTC. It never contains your API keys. If something goes wrong, click Copy and paste it to me.</p>
         <textarea class="code" id="dLog" readonly spellcheck="false" style="height:220px">${esc(logBuf.join("\n"))}</textarea></div>
@@ -3113,8 +3175,8 @@ function showTab(tab){
         <label style="display:flex;gap:7px;align-items:center;font-weight:400;margin-top:6px"><input type="checkbox" id="bKeys"> Include my data keys and settings (to move to the desktop app or another PC)</label></div>
       <textarea class="code" id="bTxt" spellcheck="false">${esc(JSON.stringify(cfg))}</textarea>
       <div style="display:flex;gap:8px;margin:8px 0 18px;flex-wrap:wrap"><button class="btn" id="bCopy">Copy</button><button class="btn" id="bDl">Download file</button></div>
-      <div class="field"><label>Restore</label><p>Paste a backup above, then click Restore. This replaces your current list (the current one is kept in History below).</p></div>
-      <button class="btn primary" id="bRestore">Restore from the box above</button><div class="err" id="bErr"></div>
+      <div class="field"><label>Restore</label><p>Paste a backup above or choose a backup file, then click Restore. This replaces your current list (the current one is kept in History below).</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="bPick">Choose a backup file…</button><input type="file" accept=".json,application/json" id="bFile" hidden><button class="btn primary" id="bRestore" disabled>Restore from the box above</button></div><div class="err" id="bErr"></div>
       <div class="field" style="margin-top:18px"><label>History</label><p>Earlier versions of your setup on this PC, newest first. Restoring one keeps the current version here too.</p></div>
       <div id="bHist">${store.get("cfgHist", []).map((h, i) => { let c = null; try{ c = JSON.parse(h.cfg); }catch(e){} return c ? `<div class="jrow"><time>${esc(dateTime(h.t))}</time><span>${esc(h.why)} <span class="muted">· ${c.holdings.length} holdings, ${(c.fixed||[]).length} funds/cash, ${c.watch.length} watchlist</span></span><span class="acts">${i === 0 && h.cfg === JSON.stringify(cfg) ? `<span class="muted" style="font-size:10.5px">current</span>` : `<button data-hist="${i}">Restore</button>`}</span></div>` : ""; }).join("") || `<div class="note">No history yet.</div>`}</div>
       ${liveSetup() ? `<div class="field" style="margin-top:18px"><label>Copy from MW</label><p>Bring your holdings, watchlist, keys and preferences over from the MW in this browser. MW itself is not changed.</p><button class="btn" id="bImport">Copy from MW</button></div>` : ""}`;
@@ -3123,16 +3185,23 @@ function showTab(tab){
       if (!confirm("Go back to the version from " + dateTime(h.t) + "?\n" + E.cfgDiff(cfg, c))) return;
       snapCfg("before restore", true); cfg = normCfg(c); saveCfg("restored"); toast("Restored"); showTab("backup"); renderAll(); schedule(true); };
     if ($("bImport")) $("bImport").onclick = ()=>{ if (importFromLive()){ closeSheet(); renderAll(); schedule(true); } };
-    $("bKeys").onchange = e=>{ const c = JSON.parse(JSON.stringify(cfg)); if (e.target.checked){ c._keys = {key:settings.key, tdKey:settings.tdKey, alpKey:settings.alpKey, alpSec:settings.alpSec}; c._settings = {ntfy:settings.ntfy, sound:settings.sound, refresh:settings.refresh, bench:settings.bench, theme:settings.theme, heatOrder:settings.heatOrder, layout:settings.layout, board:settings.board, hideSec:settings.hideSec, sentryDsn:settings.sentryDsn}; } $("bTxt").value = JSON.stringify(c); };
+    $("bKeys").onchange = e=>{ const c = JSON.parse(JSON.stringify(cfg)); if (e.target.checked){ c._keys = {key:settings.key, tdKey:settings.tdKey, alpKey:settings.alpKey, alpSec:settings.alpSec}; c._settings = Object.fromEntries(BACKUP_SETTINGS.filter(k => settings[k] !== undefined).map(k => [k, settings[k]])); } $("bTxt").value = JSON.stringify(c); bCheck(); };
+    // Restore stays off until the box holds something other than the current setup
+    const bCheck = () => { $("bRestore").disabled = $("bTxt").value.trim() === JSON.stringify(cfg); };
+    $("bTxt").oninput = bCheck;
+    $("bPick").onclick = () => $("bFile").click();
+    $("bFile").onchange = async e => { const f = e.target.files && e.target.files[0]; if (!f) return;
+      try{ $("bTxt").value = await f.text(); $("bErr").textContent = ""; bCheck(); toast("Loaded " + f.name + ". Check it, then click Restore"); }catch(err){ $("bErr").textContent = "Couldn't read that file: " + err.message; }
+      e.target.value = ""; };
     $("bCopy").onclick = async ()=>{ try{ await navigator.clipboard.writeText($("bTxt").value); toast("Copied"); }catch(e){ $("bTxt").select(); document.execCommand("copy"); toast("Copied"); } };
-    $("bDl").onclick = ()=>{ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("bTxt").value], {type:"application/json"})); a.download = "mw-lab-backup.json"; a.click(); };
+    $("bDl").onclick = ()=>{ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("bTxt").value], {type:"application/json"})); a.download = "mw-backup-" + etNow().date + ".json"; a.click(); };
     $("bRestore").onclick = ()=>{
       try{ const c = JSON.parse($("bTxt").value); if (!E.validCfg(c)) throw new Error("this doesn't look like a widget backup");
-        if (!confirm("Restore this backup?\n" + E.cfgDiff(cfg, c) + (c._keys ? "\nIt also replaces your data keys." : ""))) return;
+        if (!confirm("Restore this backup?\n" + E.cfgDiff(cfg, c) + (c._keys || c._settings ? "\nIt also replaces your data keys and preferences." : ""))) return;
         if (c._keys){ if (c._keys.key) settings.key = String(c._keys.key); if (c._keys.tdKey) settings.tdKey = String(c._keys.tdKey); if (c._keys.alpKey && c._keys.alpSec){ settings.alpKey = String(c._keys.alpKey); settings.alpSec = String(c._keys.alpSec); } delete c._keys; hist = {}; loadHist.day = null; }
-        if (c._settings && typeof c._settings === "object"){ ["ntfy","sound","refresh","bench","theme","heatOrder","layout","board","hideSec","sentryDsn"].forEach(k => { if (c._settings[k] != null) settings[k] = c._settings[k]; }); document.documentElement.dataset.theme = settings.theme; delete c._settings; }
+        if (c._settings && typeof c._settings === "object"){ BACKUP_SETTINGS.forEach(k => { if (c._settings[k] != null) settings[k] = c._settings[k]; }); document.documentElement.dataset.theme = settings.theme; applyCvd(); delete c._settings; }
         saveSettings();
-        snapCfg("before restore", true); cfg = normCfg(c); saveCfg("restored"); toast("Restored"); closeSheet(); schedule(true);
+        snapCfg("before restore", true); cfg = normCfg(c); saveCfg("restored"); toast("Restored"); closeSheet(); renderAll(); schedule(true);
       }catch(e){ $("bErr").textContent = "Couldn't restore: " + e.message; }
     };
   }
@@ -3214,6 +3283,7 @@ function palCmds(){
     {n:"News: check for new headlines", run:()=>{ loadHeadlines(true).then(()=> toast(news.err ? "Some headlines didn't load: " + news.err : "Headlines updated")); }},
     {n:"Copy market brief", run:()=>copyBrief(false)},
     {n:"Market map: about 200 funds at a glance", k:"M", run:()=>openMap()},
+    {n:"What's new in this version", run:()=>{ store.set("seenVer", ""); renderWhatsNew(); }},
     {n:arranging ? "Done arranging sections" : "Arrange sections: move News, Portfolio, Markets and the rest around", run:()=>setArrange(!arranging)},
     ...LAYOUT_PRESETS.map(p => ({n:"Layout: " + p.name, run:()=>lyApply(p.k)})),
     {n:"Layout: reset to default", run:()=>lyApply("default")}
@@ -3348,7 +3418,7 @@ function renderNews(){
     + (shut && top ? `<span class="nw-latest" title="${esc(trH(top))}">${top.syms[0] ? `<b>${esc(top.syms[0])}</b> ` : ""}${esc(trH(top))}</span>` : nwBusy ? `<span class="muted">updating…</span>` : news.at ? `<span class="muted" title="Headlines refresh every 15 minutes">updated ${timeStr(news.at)}</span>` : "");
   const anyWire = WIRE_SRC.some(x => wireOn(x.k) && wireAvail(x));
   if (!settings.key && !anyWire){ body.innerHTML = `<div class="empty" style="padding:6px 4px 2px">Headlines appear once your Finnhub key is in Settings.</div>`; return; }
-  if (!items.length && !wireItems().length){ body.innerHTML = (NATIVE && wireNative === false ? wireCallout() : "") + `<div class="empty" style="padding:6px 4px 2px">${nwBusy || !news.at ? "Loading headlines…" : news.err ? "Headlines didn't load (" + esc(news.err) + "). " : "No headlines in the last 3 days for your tickers. "}${nwBusy || !news.at ? "" : `<button data-nw="ref">Try again</button>`}</div>`; return; }
+  if (!items.length && !wireItems().length){ body.innerHTML = (NATIVE && wireNative === false ? wireCallout() : "") + `<div class="empty" style="padding:6px 4px 2px">${nwBusy || !news.at ? "Loading headlines…" : news.err ? "Headlines didn't load (" + esc(errNow(news.err)) + "). " : "No headlines in the last 3 days for your tickers. "}${nwBusy || !news.at ? "" : `<button data-nw="ref">Try again</button>`}</div>`; return; }
   const TABS = [["live","Live"],["all","All"],["mine","Holdings"],["watch","Watchlist"],["market","Market"]].map(([k, n]) => ({k, n, L: k === "live" ? liveList(settings.liveF) : nwList(k)})).filter(t => t.k === "all" || t.k === "live" || t.L.length);
   const tab = TABS.some(t => t.k === settings.newsTab) ? settings.newsTab : "live", inTab = TABS.find(t => t.k === tab).L, live = tab === "live";
   // ticker chips: who the headlines in this tab are about, most headlines first
@@ -3500,11 +3570,12 @@ async function wirePoll(s){
 function wirePing(added){
   if (settings.newsPing === "off" || pausedNow()) return;
   const own = new Set(cfg.holdings.map(h => (h.sym||"").toUpperCase())), mine = settings.newsPing === "hold" ? own : wireMine(), now = Date.now();
-  const hits = added.filter(n => now - n.t < 15*60e3 && n.syms.some(x => mine.has(x) && !snoozed(x) && !ntMuted(x)));
+  const hits = added.filter(n => now - n.t < 15*60e3 && n.syms.some(x => mine.has(x) && !ntMuted(x)));
   if (!hits.length) return;
   hits.forEach(n => n.hot = 1);
   if (!E.newsPingOk(now, mstat, clockOpts()) || quietNow("news")) return;   // outside 4 am to the close ET (or quiet hours): highlight in the list, no pop-up or beep
-  const fresh = hits.filter(n => { const x = n.syms.find(y => mine.has(y)); if (WIRE_PINGED[x] && now - WIRE_PINGED[x] < Math.max(1, +nt("newsGap")) * 60e3) return false; WIRE_PINGED[x] = now; return true; });
+  const pop = nt("newsAll") ? hits : hits.filter(n => E.newsTier(n) === "major");   // insider trades, conferences and routine filings: in the list only
+  const fresh = pop.filter(n => { const x = n.syms.find(y => mine.has(y)); if (WIRE_PINGED[x] && now - WIRE_PINGED[x] < Math.max(1, +nt("newsGap")) * 60e3) return false; WIRE_PINGED[x] = now; return true; });
   if (!fresh.length) return;
   const n = fresh[0], x = n.syms.find(y => mine.has(y));
   showToast(`${x} news · ${WSRC[n.w] ? WSRC[n.w].b : n.src}`, trH(n) + (fresh.length > 1 ? `\n+${fresh.length - 1} more in MW` : ""), "wire:" + n.id, false, "news");
@@ -3818,6 +3889,30 @@ function schedule(now){
   const run = async ()=>{ try{ await tick(); }catch(e){ report(e); mwLog("error", "refresh: " + (e && e.message || e)); } finally{ next(); } };
   if (now) run(); else next();
 }
+/* 6.6: back from a Wi-Fi drop or a sleeping laptop. Wait for the network, check it really answers, then clear the
+   pauses that the failed calls left behind (Finnhub's breaker, Alpaca's back-off, news feed back-offs) and refresh. */
+async function recoverNet(why){
+  if (recoverNet.busy) return; recoverNet.busy = true;
+  const t0 = Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms));
+  try{
+    for (const wait of [0, 3e3, 10e3, 30e3]){
+      if (wait) await sleep(wait);
+      for (let i = 0; i < 100 && !navigator.onLine; i++) await sleep(3e3);
+      let ok = false;
+      try{ ok = (await fetchT("version.json?t=" + Date.now(), {cache:"no-store"}, 5000)).ok; }catch(e){}
+      if (!ok) continue;
+      fhBreaker = {fails:0, openUntil:0, trips:0};
+      alpSt.fail = 0; alpSt.pauseUntil = 0;
+      Object.keys(wireSt).forEach(k => { const st = wireSt[k]; if (st && st.errs > 0){ st.errs = 0; st.next = 0; } });
+      if (busy) tick.again = true;   // a refresh still under way began before the network was back: run another right after it
+      schedule(true); fastTick();
+      mwLog("info", "back online after " + Math.round((Date.now() - t0) / 1e3) + " s (" + why + ")");
+      return;
+    }
+    mwLog("warn", "network still not answering after a " + why + "; the regular refresh keeps trying");
+  }finally{ recoverNet.busy = false; }
+}
+addEventListener("online", ()=> recoverNet("network back"));
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && refreshMs() && lastUpdate && Date.now()-lastUpdate > refreshMs()) schedule(true); });
 
 /* ---------- app shell: title bar overlay, first-run size, offline cache ---------- */
@@ -3888,20 +3983,29 @@ async function checkUpdates(force){
    old, try at most twice more a minute apart, then stop asking and say GitHub is still publishing it. */
 const UPD_FILES = ["./", "index.html", "boot.js", "engine.js", "app.js", "map.js", "pulse.js", "radar.js", "plan.js", "sw.js"];
 async function freshFiles(){
-  await Promise.all(UPD_FILES.map(f => fetchT(f + (f.includes("?") ? "&" : "?") + "u=" + Date.now(), {cache:"no-store"}, 10000).catch(()=>{})));   // reach the newest copy on GitHub
+  const got = await Promise.all(UPD_FILES.map(f => fetchT(f + (f.includes("?") ? "&" : "?") + "u=" + Date.now(), {cache:"no-store"}, 10000).catch(()=>null)));   // reach the newest copy on GitHub
+  // 6.6: offline (or GitHub not answering): keep the offline copy and don't reload into a page that can't load
+  if (["index.html", "engine.js", "app.js"].some(f => { const r = got[UPD_FILES.indexOf(f)]; return !(r && r.ok); })) return false;
   await Promise.all(UPD_FILES.map(f => fetch(f, {cache:"reload"}).catch(()=>{})));   // and overwrite the cached copies the page will load
   try{ const ks = await caches.keys(); await Promise.all(ks.filter(k => /^mw(lab)?-shell-/.test(k)).map(k => caches.delete(k))); }catch(e){}
   try{ const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (r) await r.update(); }catch(e){}
+  return true;
 }
 function updTries(){ try{ const t = JSON.parse(sessionStorage.getItem(NS + "updTry") || "{}"); return t && t.v === upd.widget && Date.now() - (t.at || 0) < 20*60e3 ? t : {v:upd.widget, n:0, at:Date.now()}; }catch(e){ return {v:upd.widget, n:0, at:Date.now()}; } }
 async function reloadForUpdate(){
   if (reloadForUpdate.busy) return; reloadForUpdate.busy = true;
   const t = updTries();
-  if (t.n >= 3){ reloadForUpdate.busy = false; upd.publishing = true; renderVersion(); toast("GitHub is still publishing MW " + upd.widget + ". It installs by itself in a few minutes."); mwLog("warn", "update " + upd.widget + " still serves " + APP_VERSION + " after 3 reloads"); return; }
+  if (t.n >= 3){ reloadForUpdate.busy = false; upd.publishing = true; renderVersion(); toast("GitHub is still publishing MW " + upd.widget + ". It installs by itself in a few minutes."); mwLog("warn", "update " + upd.widget + " still serves " + APP_VERSION + " after 3 reloads");
+    // 6.6: look again every 5 minutes; once 20 minutes have passed since the first try, start over with 3 fresh tries
+    const later = () => { clearTimeout(reloadForUpdate.retry); reloadForUpdate.retry = setTimeout(async () => {
+      await checkUpdates(true); if (!newer(upd.widget, APP_VERSION)) return;
+      if (Date.now() - t.at > 20*60e3){ try{ sessionStorage.removeItem(NS + "updTry"); }catch(e){} store.set("autoRel", ""); reloadForUpdate(); }
+      else later(); }, 5*60e3); };
+    later(); return; }
   mwLog("info", "reloading for widget " + upd.widget + (t.n ? " (try " + (t.n + 1) + ")" : ""));
   toast("Updating to MW " + upd.widget + "…");
+  if (!(await freshFiles())){ reloadForUpdate.busy = false; store.set("autoRel", ""); toast("Offline, so the update waits"); mwLog("warn", "update " + upd.widget + " waits: the new files didn't download"); return; }
   try{ sessionStorage.setItem(NS + "updTry", JSON.stringify({v:upd.widget, n:t.n + 1, at:t.at || Date.now()})); }catch(e){}
-  await freshFiles();
   location.replace(location.pathname + "?v=" + encodeURIComponent(upd.widget || Date.now()) + "&r=" + (t.n + 1) + location.hash);
 }
 /* came back from an update reload still on the old code (a cache answered first): retry after a minute, quietly */
@@ -3941,7 +4045,7 @@ function renderVersion(){
   $("bMore").title = st.any ? "Menu · update available" : "Menu";
   const el = $("update"), parts = [];
   if (st.appNew) parts.push(`<div><b>New desktop app: ${esc(upd.app.tag.replace(/^(lab-)?app-v/,""))}</b> ${nat.state ? `You have ${esc(nat.state.version)}.` : "Your app is too old to report its version."} Quit ${labShell() ? "MW Lab" : "MW"} from the tray, run the installer, your settings stay. <button class="lnk" data-upd="app">Download</button></div>`);
-  if (st.widgetNew && upd.publishing) parts.push(`<div><b>Installing MW ${esc(upd.widget)}…</b> GitHub is still sending out the new files (this can take a few minutes after a release). MW finishes it by itself; nothing to click.</div>`);
+  if (st.widgetNew && upd.publishing) parts.push(`<div><b>Installing MW ${esc(upd.widget)}…</b> GitHub is still sending out the new files (this can take a few minutes after a release). MW finishes it by itself. <button class="lnk" data-upd="reload">Try again</button></div>`);
   else if (st.widgetNew) parts.push(`<div><b>MW ${esc(upd.widget)} is ready</b> You're on ${esc(APP_VERSION)}.${inMarketHours() ? " It installs by itself after the close, or now if you click:" : ""} <button class="lnk" data-upd="reload">Reload now</button></div>`);
   if (parts.length && store.get("updDismiss", "") !== (upd.widget || "") + "|" + (upd.app && upd.app.tag || "")){
     el.innerHTML = parts.join("") + `<button class="x" data-upd="dismiss" aria-label="Hide until the next version">×</button>`; el.classList.add("show");
@@ -3964,7 +4068,7 @@ $("bVer").onclick = e=>{ e.stopPropagation(); const st = updState(); if (st.any)
 $("update").onclick = e=>{
   const b = e.target.closest("[data-upd]"); if (!b) return;
   if (b.dataset.upd === "app") openExt(upd.app.dl || upd.app.url);
-  else if (b.dataset.upd === "reload") reloadForUpdate();
+  else if (b.dataset.upd === "reload"){ try{ sessionStorage.removeItem(NS + "updTry"); }catch(e){} reloadForUpdate(); }
   else { store.set("updDismiss", (upd.widget || "") + "|" + (upd.app && upd.app.tag || "")); renderVersion(); }
 };
 if (NATIVE){
@@ -3984,7 +4088,7 @@ if (NATIVE){
   const alive = ()=> nat.invoke("shell_alive").catch(()=>{});
   alive(); setInterval(alive, 30e3);
   // the tray app calls this when it hasn't heard from the page (timers held back while hidden)
-  window.__mwWake = why => { mwLog("info", "woken by " + why); alive(); if (refreshMs() && (!lastUpdate || Date.now() - lastUpdate > refreshMs())) schedule(true); safe("frame", renderFrame); };
+  window.__mwWake = why => { mwLog("info", "woken by " + why); alive(); if (refreshMs() && (!lastUpdate || Date.now() - lastUpdate > refreshMs())) recoverNet(why); safe("frame", renderFrame); };
 }
 /* opening animation hand-off (R21a): it ends as soon as prices are in (after a short 0.6 s minimum so it never
    flashes), 3 s at most; the logo flies into the title bar and the app shows through. A click skips it. */
@@ -4027,10 +4131,15 @@ if (NATIVE){
   main.addEventListener("scroll", () => { upd(); clearTimeout(last); last = setTimeout(upd, 150); }, {passive:true});
 })();
 /* ---------- what's new (6.0): one card, once, after an update that changes how the screen reads ---------- */
-const WHATS_NEW = {ver:"6.4.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-6.4.0.md", title:"New in MW 6.4: all news in English, plus the world press", items:[
-  "<b>Every headline in English.</b> News in German, Korean, Japanese, Spanish and 100+ other languages is translated, with a small DE→EN tag. Open a line to see the original.",
-  "<b>The world press on your stocks.</b> MW now searches newspapers and sites in 65 languages (GDELT) for each stock you hold or watch, one stock every 20 seconds. Find them under News → Live → World.",
-  "<b>Free and keyless.</b> The translation uses Windows' own on-device translator when it has one, otherwise Google Translate's free web translator. Only the headline text is sent. Turn it off in Settings → News."]};
+const WHATS_NEW = {ver:"6.6.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-6.6.0.md", title:"New in MW 6.6: fewer false alarms, quicker recovery", items:[
+  "<b>No false alarms at the open.</b> A stock that opens flat no longer fires a red-day or off-the-high alert against yesterday's numbers.",
+  "<b>Back in seconds after sleep or a Wi-Fi drop.</b> One failed burst no longer pauses prices for minutes.",
+  "<b>Mute keeps your price alerts.</b> Muting a ticker silences dip alerts only; your own price alerts and news still come through.",
+  "<b>News pops up only for important lines.</b> Insider filings, conference invites and routine forms stay in the list (Settings → Notifications to change).",
+  "<b>Alert distance shows the fall needed</b> (\"31.8% below\", measured from today's price), and phone alerts follow quiet hours.",
+  "<b>Backups carry all your settings</b>, can be restored from a file, and get a dated file name.",
+  "<b>Clearer screen:</b> the clock says the session (\"Pre-market · opens in 1h 12m\"), flat sectors are grey, 5D means 5 trading days, and focus is visible from the keyboard.",
+  "<b>Missed in 6.5:</b> sound, pop-ups, news pop-ups and phone alerts now all live in Settings → Notifications."]};
 function renderWhatsNew(){
   const el = $("whatsnew"); if (!el) return;
   const seen = store.get("seenVer", "");
@@ -4047,6 +4156,9 @@ renderVersion(); setTimeout(()=>checkUpdates(), 4000); setInterval(()=>checkUpda
 // (this catches refreshes that stopped altogether, not just ones that came back empty)
 setInterval(()=>{ safe("frame", renderFrame); safe("health", watchHealth); updateTray(); }, 30e3);
 setInterval(()=>{ try{ renderPill(); }catch(e){} }, 10e3);
+// 6.6: a clock that jumped means the computer slept (the browser has no wake event): recover the feeds at once
+let lastBeat = Date.now();
+setInterval(()=>{ const n = Date.now(); if (n - lastBeat > 75e3) recoverNet("wake"); lastBeat = n; }, 30e3);
 setInterval(()=> safe("econ", econTick), 15e3); setTimeout(()=> safe("econ", econTick), 4000);   // economic release results (6.5)   // keeps the countdown to the minute
 addEventListener("resize", ()=>{ clearTimeout(applyLayout._r); applyLayout._r = setTimeout(()=>{ safe("layout", applyLayout); safe("news bar", nwFit); safe("strip", stripFit); safe("account headers", grpFit); }, 150); });
 addEventListener("resize", ()=>{ clearTimeout(renderPill._r); renderPill._r = setTimeout(()=>{ try{ renderPill(); }catch(e){} }, 120); });
@@ -4070,3 +4182,4 @@ if (BETA && onBeta()) raw.set("mw_betaOk", String(Date.now()));   // tells MW th
 idbFromBeta().then(loadBarsMem);
 schedule(true);
 fastSchedule();   // fast prices run on their own timer (5 s open, 15 s pre-market and after hours)
+if (alpOn()) setTimeout(fastTick, 300);   // with Alpaca keys the first fast prices come at once, not a full timer period later
