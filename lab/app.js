@@ -2105,7 +2105,7 @@ function renderWatch(){
     const parts = [];
     if (useLv && px){
       if (hitL.length) parts.push(`<span class="st hit">${levelText(I)}</span>${next ? `<span class="muted"> · </span>next ${fmtL(next)}` : ""}`);
-      else if (next) parts.push(`<span title="Your next price alert below the price now (Settings → Watchlist). The price would have to fall ${fmtPx(px - next, px)} a share (${dist.toFixed(1)}%) to reach it${vol ? ", about " + (dist/vol).toFixed(1) + " normal days' moves (σ) for this ticker" : ""}.">Alert <b>${fmtL(next)}</b> · <span class="st ${I.st}">${dist.toFixed(1)}% below</span>${vol && dist/vol < 15 ? `<span class="wsig"> · ${(dist/vol).toFixed(1)}σ</span>` : ""}</span>`);
+      else if (next) parts.push(`<span title="Your next price alert below the price now (Settings → Watchlist). The price would have to fall ${dist.toFixed(1)}% (${fmtPx(px - next, px)}) to reach it${vol ? ", about " + (dist/vol).toFixed(1) + " normal days' moves (σ) for this ticker" : ""}.">Alert <b>${fmtL(next)}</b> · <span class="st ${I.st}">${dist.toFixed(1)}% below</span>${vol && dist/vol < 15 ? `<span class="wsig"> · ${(dist/vol).toFixed(1)}σ</span>` : ""}</span>`);
       else parts.push(`<span class="muted">Below all your price alerts</span>`);
     }
     if (I.red) parts.push(`<span class="st hit">Red day ${fmtPct(q.dp,1)}</span>`);
