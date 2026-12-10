@@ -10,6 +10,9 @@
 const E = window.MWE;
 const APP_VERSION = E.VERSION;
 const APP_NAME = "MW Beta";
+/* 7.0: boot.js sets these classes once, before the first paint. PHONE: a touch screen with no mouse, outside the desktop
+   app (never true in Tauri). IOS: an iPhone or iPad; IOS_APP: opened from the Home Screen. */
+const HTML = document.documentElement, PHONE = HTML.classList.contains("phone"), IOS = HTML.classList.contains("ios"), IOS_APP = HTML.classList.contains("ios-app");
 const DEFAULT_CFG = { holdings: [], fixed: [], watch: [
   {sym:"QQQ", note:"Market check: big red day", dayDrop:2, offHigh:10, levels:[], near:0}
 ]};
@@ -234,12 +237,25 @@ function registerSection(d){
   const main = $("main"), anchor = $("err");
   if (main && anchor) main.insertBefore(el, anchor);
   DEFAULT_LAYOUT.push(d.key); SEC_NAMES[d.key] = d.name; EXTRA_SECS.push(d);
-  el.classList.toggle("collapsed", !!settings.collapsed[d.key]);
+  el.classList.toggle("collapsed", folded(d.key));
   safe("layout", applyLayout); safe(d.key, () => d.render && d.render());
   return {el, body: el.querySelector(".sec-b"), sum: el.querySelector(".sec-sum")};
 }
 let arranging = false;   // 6.3: Arrange mode (every section down to its header, for moving them around); never saved
-const secLive = k => !settings.compact && !arranging && !settings.collapsed[k] && !(settings.hideSec||{})[k] && document.visibilityState !== "hidden" && DEFAULT_LAYOUT.includes(k);
+/* ---------- 7.0: the phone's pages ----------
+   One bottom bar: Home, Portfolio, Watchlist, Markets, News. A page shows one section (Watchlist keeps Today's alerts
+   under it); Markets has a switcher for its sections, in your layout order. Home is the Compact view, in a fixed order.
+   On the phone nothing folds and the Compact switch isn't used: isCompact() and folded() answer for both, and off the
+   phone they return exactly settings.compact and settings.collapsed[k], as before. */
+let VIEW = "home", SUB = "";   // phone: the page shown. Never saved: MW opens on Home.
+const VIEW_OF = {portfolio:"portfolio", watch:"watch", log:"watch", news:"news"};   // every other section is a Markets page
+const viewOf = k => VIEW_OF[k] || "markets";
+const subs = () => secOrder().filter(k => viewOf(k) === "markets");
+const inView = k => VIEW === "home" || (VIEW === "markets" ? k === (SUB || subs()[0]) : viewOf(k) === VIEW);
+const isCompact = () => PHONE ? VIEW === "home" && !arranging : !!settings.compact;
+const folded = k => !PHONE && !!settings.collapsed[k];
+const HOME_ORDER = ["portfolio","watch","log","markets","news","plan","pulse","radar"];   // Home's order on the phone, never saved
+const secLive = k => !isCompact() && !arranging && !folded(k) && !(settings.hideSec||{})[k] && document.visibilityState !== "hidden" && DEFAULT_LAYOUT.includes(k) && (!PHONE || inView(k));
 /* a section this layout was saved without (News, new in 5.0) goes first, where the headline strip used to be */
 function layoutOrder(){ const L = (Array.isArray(settings.layout) ? settings.layout : []).filter(k => DEFAULT_LAYOUT.includes(k)); DEFAULT_LAYOUT.forEach(k => { if (!L.includes(k)) k === "news" ? L.unshift(k) : L.push(k); }); return L; }
 /* ---------- 6.3: you place the sections yourself ----------
@@ -248,7 +264,8 @@ function layoutOrder(){ const L = (Array.isArray(settings.layout) ? settings.lay
    the rules for a board you never arranged, new sections and hidden ones). */
 const secHidden = () => settings.hideSec || {};
 const secEl = k => document.querySelector(`#main .sec[data-sec="${k}"]`);
-function wideCols(){ const w = document.body.clientWidth; return settings.wide !== false && !settings.compact && w >= 900 ? (w >= 1320 ? 3 : 2) : 0; }
+function wideCols(){ if (PHONE) return 0;   // the phone stays in one column, sideways too
+  const w = document.body.clientWidth; return settings.wide !== false && !settings.compact && w >= 900 ? (w >= 1320 ? 3 : 2) : 0; }
 function boardOf(n){ return E.boardCols(settings.board, layoutOrder(), n, secHidden()); }
 /* the sections in the order you see them (keys 1 to 9 follow it): across the columns, top row first */
 function secOrder(){ const n = wideCols(), H = secHidden(); return n ? E.boardRead(boardOf(n), H) : layoutOrder().filter(k => !H[k]); }
@@ -288,7 +305,8 @@ function applyLayout(){
     return;
   }
   // one column: move sections only when the order changed (moving a section takes the focus away from a box inside it)
-  secPlace(main, all, anchor);
+  secPlace(main, PHONE ? [...HOME_ORDER, ...layoutOrder().filter(k => !HOME_ORDER.includes(k))].filter(k => secEl(k) && !H[k]) : all, anchor);
+  if (PHONE) all.forEach(k => secEl(k).classList.toggle("offview", !inView(k)));
   if ($("cols")) $("cols").remove();
 }
 if (!PERIODS.some(p=>p.k===settings.period)) settings.period = settings.period==="MTD" ? "1M" : "1D";
@@ -297,6 +315,9 @@ cfg.fixed.forEach(f=>{ if (!f.sym){ const m = String(f.name||"").match(/^([A-Z]{
 cfg.v = E.CFG_V; store.set("cfg", cfg); snapCfg("in use");
 document.documentElement.dataset.theme = settings.theme;
 const saveSettings = ()=> store.set("settings", settings);
+/* 7.0: the first start on a phone folds the risk box and opens Game plan on "Needs a look", so Portfolio and Game plan
+   start short. Neither travels in a backup or to the desktop (not in LIVE_SETTINGS). */
+if (PHONE && !settings.phoneInit){ settings.riskHide = true; settings.plan = Object.assign({}, settings.plan, {hot:true}); settings.phoneInit = 1; saveSettings(); }
 
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
@@ -1147,6 +1168,7 @@ function checkAlerts(){
 function updateBadge(){
   const n = firedToday().unseen || 0, b = $("badge");
   b.textContent = n > 9 ? "9+" : n; b.classList.toggle("hide", !n);
+  if (PHONE) safe("tab badges", renderTabBadges);
   try{ if (navigator.setAppBadge){ n ? navigator.setAppBadge(n) : navigator.clearAppBadge(); } }catch(e){}
   updateTray();
 }
@@ -1409,6 +1431,7 @@ function econPanelHtml(){
 /* pop-ups: when the numbers arrive (fresh releases only), and an optional heads-up before */
 /* E (or the command): open the economic results card in Markets */
 function econJump(){
+  if (PHONE){ settings.econOpen = true; saveSettings(); goSec("markets"); econTick(); const p = document.querySelector("#mk-body .ec-panel"); if (p) p.scrollIntoView({behavior:"smooth", block:"start"}); return; }
   settings.econOpen = true; settings.compact = false; settings.collapsed = Object.assign({}, settings.collapsed, {markets:false}); saveSettings(); renderAll(); econTick();
   const el = document.querySelector("#mk-body .ec-panel") || $("mk-body"); if (el) el.scrollIntoView({behavior:"smooth", block:"start"});
 }
@@ -2148,15 +2171,16 @@ function renderWatch(){
   const keep = document.activeElement && document.activeElement.id === "wAddSym" ? $("wAddSym").value : null;
   const sorter = cfg.watch.length > 2 ? `<div class="wsort"><div class="seg">${[["mine","My order"],["day","Biggest drop"],["alert","Closest to an alert"]].map(([k, n]) => `<button data-wsort="${k}" class="${wSort === k ? "on" : ""}">${n}</button>`).join("")}</div>${wSort !== "mine" ? `<span class="muted" title="This sort is for now only: MW goes back to your order when it restarts. Dragging is off while sorted.">for now</span>` : ""}</div>` : "";
   document.body.classList.toggle("wsorted", wSort !== "mine");
-  $("wl-body").innerHTML = sorter + `<form class="wadd" id="wAdd" autocomplete="off"><input id="wAddSym" placeholder="Add a ticker, e.g. NVDA" maxlength="10" spellcheck="false" aria-label="Add a ticker to your watchlist"><button class="btn" type="submit">Add</button></form>`
+  $("wl-body").innerHTML = sorter + `<form class="wadd" id="wAdd" autocomplete="off"><input id="wAddSym" placeholder="Add a ticker, e.g. NVDA" maxlength="10" autocapitalize="characters" autocorrect="off" enterkeyhint="go" spellcheck="false" aria-label="Add a ticker to your watchlist"><button class="btn" type="submit">Add</button></form>`
     + undo + (html ? `<div class="wlist">${html}</div>` : `<div class="empty" style="padding:14px 0 6px">Nothing on your watchlist yet. Type a ticker above.</div>`);
   if (keep != null){ const i = $("wAddSym"); i.value = keep; i.focus(); }
   flashPass($("wl-body"), "wl"); refocus(fk);
   $("wl-sum").innerHTML = settings.allOff ? `<span class="muted">alerts off</span>` : pausedNow() ? `<span style="color:var(--warn);font-weight:600">paused</span>` : (hits?`<span class="down" style="font-weight:600">${hits} alerting</span>`:"") + (nears?`<span style="color:var(--warn);font-weight:600">${nears} near</span>`:"") + (!hits&&!nears?`<span class="muted">${cfg.watch.length} watching</span>`:"");
   // compact strip: same order as the Watchlist (your drag order), so rows don't jump around between refreshes
   const rows = cfg.watch.map(watchInfo);
-  $("strip").innerHTML = rows.map(I => !I.px ? `<div class="srow num"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span class="muted">—</span><span></span><span></span><span class="d">waiting</span></div>` : `<div class="srow num"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span data-fx="${esc(I.sym)}">${fmtPx(lastPx(I.sym) || I.px)}</span><span class="${cls(I.q.dp)}" title="${esc(I.sym)} ${dayWord()}, for one share">${fmtSh$(chgOf(I.q), I.px)}</span><span class="${cls(I.q.dp)}">${fmtPct(I.q.dp,1)}</span>
+  $("strip").innerHTML = rows.map(I => !I.px ? `<div class="srow num" data-wsym="${esc(I.sym)}"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span class="muted">—</span><span></span><span></span><span class="d">waiting</span></div>` : `<div class="srow num" data-wsym="${esc(I.sym)}"><span class="s"><span class="s1"><span class="tk">${esc(I.sym)}</span>${erChip(I.sym)}</span></span><span data-fx="${esc(I.sym)}">${fmtPx(lastPx(I.sym) || I.px)}</span><span class="${cls(I.q.dp)}" title="${esc(I.sym)} ${dayWord()}, for one share">${fmtSh$(chgOf(I.q), I.px)}</span><span class="${cls(I.q.dp)}">${fmtPct(I.q.dp,1)}</span>
     <span class="d ${I.hitL.length||I.red?"hit":I.st}"${!I.hitL.length && I.next ? ` title="${esc(I.sym)} would have to fall ${I.dist.toFixed(1)}% to reach your next price alert, ${fmtL(I.next)}"` : ""}>${I.hitL.length ? levelText(I, true) : I.next ? `${I.dist.toFixed(1)}%<span class="lv"> → ${fmtL(I.next)}</span>` : I.red ? "red day" : "—"}</span></div>`).join("") || `<div class="muted" style="grid-column:1/-1;font-size:11.5px">No tickers on your watchlist yet.</div>`;
+  if (PHONE && rows.length > 8) $("strip").insertAdjacentHTML("beforeend", `<button class="lnk ph-all" data-act="allwatch">All ${rows.length} on the Watchlist</button>`);
   flashPass($("strip"), "st"); stripFit();
 }
 /* an account header never cuts the small label after its name ("12 holdings", "as of 11/9"): in a window with no
@@ -2230,7 +2254,9 @@ document.addEventListener("submit", e => { if (e.target.id !== "wAdd") return; e
 function renderLog(){
   const f = firedToday();
   $("log-sum").innerHTML = f.log.length ? `<span>${f.log.length} today</span>` : `<span class="muted">none yet</span>`;
-  $("log-body").innerHTML = f.log.length ? f.log.slice(0,40).map(l=>`<div ${l.quiet?'class="muted" title="Logged quietly: this ticker alerted in the last 15 min"':""}><time>${timeStr(l.t)}</time><span>${esc(l.msg)}${l.nd ? ` <em class="chip stale" title="This alert showed here, but the phone alert didn't go through (ntfy didn't answer). Check the topic in Settings → Notifications → Phone.">phone: not sent</em>` : ""}</span></div>`).join("") : `<div class="muted">No alerts yet today.</div>`;
+  const tap = l => PHONE && l.sym ? ` data-chart="${esc(l.sym)}" role="button" tabindex="0" style="cursor:pointer"` : "";   // 7.0: on the phone a line opens its chart (iOS taps a div only with a pointer cursor)
+  $("log-body").innerHTML = (f.log.length ? f.log.slice(0,40).map(l=>`<div${tap(l)} ${l.quiet?'class="muted" title="Logged quietly: this ticker alerted in the last 15 min"':""}><time>${timeStr(l.t)}</time><span>${esc(l.msg)}${l.nd ? ` <em class="chip stale" title="This alert showed here, but the phone alert didn't go through (ntfy didn't answer). Check the topic in Settings → Notifications → Phone.">phone: not sent</em>` : ""}</span></div>`).join("") : `<div class="muted">No alerts yet today.</div>`)
+    + (PHONE && f.log.length > 3 ? `<button class="lnk ph-all" data-act="allalerts">All ${f.log.length} alerts</button>` : "");
 }
 /* where a price came from, for tooltips (R19) */
 function srcLine(q, x){
@@ -2299,14 +2325,14 @@ function renderFrame(){
   if (!$("statusPop").classList.contains("hide")) renderStatus();
 }
 function renderAll(){
-  $("mCompactLbl").textContent = settings.compact ? "Full view" : "Compact view";
+  $("mCompactLbl").textContent = isCompact() ? "Full view" : "Compact view";
   $("mHideLbl").textContent = settings.hideAmt ? "Show amounts" : "Hide amounts";
-  document.body.classList.toggle("compact", !!settings.compact);
+  document.body.classList.toggle("compact", isCompact());
   safe("layout", applyLayout);
-  document.querySelectorAll(".sec").forEach(s => s.classList.toggle("collapsed", !!settings.collapsed[s.dataset.sec]));
+  document.querySelectorAll(".sec").forEach(s => s.classList.toggle("collapsed", folded(s.dataset.sec)));
   safe("portfolio", renderPortfolio); safe("markets", renderMarkets); safe("watchlist", renderWatch); safe("alert log", renderLog); safe("status", renderFrame);
   safe("title", ()=>{ const P = portfolioCalc();
-    document.title = (settings.compact && Object.keys(quotes).length && cfg.holdings.length) ? `${hid() ? "" : fmt$(P.total,0) + " "}${fmtPct(P.dayPct)} · MW Beta` : "MW Beta"; });
+    document.title = (isCompact() && Object.keys(quotes).length && cfg.holdings.length) ? `${hid() ? "" : fmt$(P.total,0) + " "}${fmtPct(P.dayPct)} · MW Beta` : "MW Beta"; });
   safe("tray", updateTray);
   safe("chart", chartLive);
   safe("news", renderNews);
@@ -2316,7 +2342,7 @@ function renderStatus(){
   const ses = session(), ds = dataState(), d = etNow().date, L = tdBudget();
   const now = Date.now(), perMin = RL.times.filter(t => now - t < 60000).length, ms = refreshMs();
   const kv = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
-  $("statusPop").innerHTML = `<h4>${ds.k==="ok" ? (ses.s === "open" ? "✓ Data is live" : alpOn() && !alpSt.err ? "✓ Up to date · showing the last trades" : "✓ Up to date · showing the last close") : ds.k==="stale" ? "⚠ " + esc(ds.why) : "✕ " + esc(ds.why)}</h4>
+  $("statusPop").innerHTML = `${PHONE ? `<button class="btn" data-act="refreshnow" style="width:100%;margin-bottom:8px">Refresh now</button>` : ""}<h4>${ds.k==="ok" ? (ses.s === "open" ? "✓ Data is live" : alpOn() && !alpSt.err ? "✓ Up to date · showing the last trades" : "✓ Up to date · showing the last close") : ds.k==="stale" ? "⚠ " + esc(ds.why) : "✕ " + esc(ds.why)}</h4>
     ${(()=>{ const mc = marketClock(), today = etNow().date; if (mc.ph === "unknown") return kv("Market", "Calendar expired " + E.CAL_VALID_TO);
       const td = isTradingDay(today) ? today : mc.nextOpenDay, o = etMs(td, 570), c = etMs(td, closeMins(td));
       return kv("Market", esc(mc.ph === "open" ? "Open" : mc.label) + (mstat && mstat.date===d ? " · confirmed by Finnhub's market status" : ""))
@@ -2631,6 +2657,12 @@ function setArrange(on){
 
 document.addEventListener("click", e=>{
   if (Date.now() < (window.__noClickUntil || 0)){ e.stopPropagation(); return; }
+  if (PHONE){   // 7.0: Home's "All …" links, a watchlist row on Home (opens it on the Watchlist page), the wire note's ✕
+    if (e.target.closest("[data-act=allwatch]")){ setView("watch"); return; }
+    if (e.target.closest("[data-act=allalerts]")){ goSec("log"); return; }
+    if (e.target.closest("[data-act=wirenote]")){ e.stopPropagation(); store.set("wireNoteSeen", 1); safe("news", renderNews); return; }
+    const sr = VIEW === "home" && e.target.closest("#strip [data-wsym]"); if (sr){ const sym = sr.dataset.wsym; setView("watch"); palGo(sym); return; }
+  }
   if (newsClick(e)) return;
   const wt = e.target.closest("[data-wtab]"); if (wt){ e.stopPropagation(); settings.wdTab = wt.dataset.wtab; saveSettings(); renderWatch(); const f = document.querySelector(`[data-wtab="${wt.dataset.wtab}"]`); if (f) f.focus({preventScroll:true}); return; }
   const wc = e.target.closest("[data-wclose]"); if (wc){ e.stopPropagation(); closeRow("w:" + wc.dataset.wclose); return; }
@@ -2672,6 +2704,7 @@ document.addEventListener("click", e=>{
   if (t.dataset.ord){ settings.heatOrder = t.dataset.ord; saveSettings(); renderMarkets(); return; }
   if (t.dataset.toggle){
     if (arranging) return;   // in Arrange mode the headers are for moving
+    if (PHONE){ if (VIEW === "home") goSec(t.dataset.toggle); else $("main").scrollTo({top:0, behavior:"smooth"}); return; }   // 7.0: on the phone a header never folds
     if (settings.compact){ settings.compact = false; Object.keys(settings.collapsed).forEach(k=>settings.collapsed[k]=true); settings.collapsed[t.dataset.toggle] = false; }
     else settings.collapsed[t.dataset.toggle] = !settings.collapsed[t.dataset.toggle];
     saveSettings(); renderAll(); return;
@@ -2730,19 +2763,27 @@ document.addEventListener("keydown", e=>{
   else if (k==="p") togglePause();
   else if (k==="h") toggleHide();
   else if (k==="t" && NATIVE) $("bPin").click();
+  else if (k==="/" && PHONE){ e.preventDefault(); goSec("watch"); setTimeout(()=>{ const i = $("wAddSym"); if (i){ i.focus(); i.scrollIntoView({block:"nearest"}); } }, 30); }
   else if (k==="/"){ e.preventDefault(); if (settings.collapsed.watch || settings.compact){ settings.collapsed.watch = false; if (settings.compact){ settings.compact = false; } saveSettings(); renderAll(); } setTimeout(()=>{ const i = $("wAddSym"); if (i){ i.focus(); i.scrollIntoView({block:"nearest"}); } }, 30); }
   else if (k==="n") newsJump("");
   else if (k==="e") econJump();
   else if (k==="o" && rowK.startsWith("n:")){ const a = e.target.querySelector("[data-nwgo]"); if (a) a.click(); }
+  else if (/^[1-9]$/.test(k) && PHONE){ const sec = secOrder()[+k-1]; if (sec) goSec(sec); }
   else if (/^[1-9]$/.test(k)){ const sec = secOrder()[+k-1]; if (!sec) return; if (arranging) setArrange(false); settings.compact = false; settings.collapsed[sec] = false; saveSettings(); renderAll(); document.querySelector(`[data-sec="${sec}"]`).scrollIntoView({behavior:"smooth", block:"start"}); }
   else if (e.key===",") openSheet(settings.sheetTab || "general");
   else if ((e.key==="Enter"||e.key===" ") && e.target.dataset && e.target.dataset.act === "econ"){ e.preventDefault(); e.target.click(); }
   else if ((e.key==="Enter"||e.key===" ") && e.target.dataset && e.target.dataset.row){ e.preventDefault(); e.target.click(); }
 });
-$("bCompact").onclick = ()=>{ settings.compact = !settings.compact; saveSettings(); renderAll(); toast(settings.compact ? "Compact view" : "Full view"); };
+$("bCompact").onclick = ()=>{ if (PHONE) return;   // the phone's Home is its compact view
+  settings.compact = !settings.compact; saveSettings(); renderAll(); toast(settings.compact ? "Compact view" : "Full view"); };
 $("bRefresh").onclick = ()=>{ schedule(true); const s = session().s;
   if (alpOn()){ alpSt.pauseUntil = 0; fastTick(); }
   if (s !== "open") toast(alpOn() ? (s === "ext" ? "Showing the latest pre-market and after-hours trades from Alpaca IEX" : "Showing the last trades, after hours included · pre-market starts at 4 AM ET") : "Showing the last close · add a free Alpaca key in Settings for after-hours prices"); };
+/* 7.0: on the phone, Find (the magnifier) opens the ticker finder, "Refresh now" sits in the clock pill's pop-up, and a
+   tap on the bar's empty space goes back to the top. PHONE is never true in the desktop app, where the bar is the drag region. */
+$("bFind").onclick = () => palOpen();
+$("statusPop").addEventListener("click", e => { if (e.target.closest("[data-act=refreshnow]")){ $("bRefresh").onclick(); $("statusPop").classList.add("hide"); } });
+if (PHONE) $("titlebar").addEventListener("click", e => { if (!e.target.closest("button,a")) $("main").scrollTo({top:0, behavior:"smooth"}); });
 $("bAlerts").onclick = ()=>{ markSeen(); settings.collapsed.log = false; settings.compact = false; saveSettings(); renderAll(); $("log-sec").scrollIntoView({behavior:"smooth", block:"start"}); };
 $("bSettings").onclick = ()=>{ closeMenu(); openSheet(settings.sheetTab || "general"); };
 $("bBrief").onclick = ()=>{ closeMenu(); copyBrief(false); };
@@ -2756,7 +2797,8 @@ $("bMore").onclick = e=>{ e.stopPropagation(); const m = $("menu"), open = m.cla
 document.addEventListener("click", e=>{ if (!e.target.closest("#menu,#bMore")) closeMenu(); }, true);
 $("menu").addEventListener("click", e=>{ if (e.target.closest("button")) setTimeout(closeMenu, 0); });
 function dismissBanner(){ $("banner").classList.remove("show"); markSeen(); }
-$("banner").onclick = e=>{ const b = e.target.closest("[data-snz]"); if (b && b.dataset.snz !== "ok" && bannerSyms.length) snooze(bannerSyms, b.dataset.snz); dismissBanner(); };
+$("banner").onclick = e=>{ if (PHONE && VIEW !== "home" && !e.target.closest("[data-snz]")){ setView("home"); return; }   // 7.0: elsewhere it is one line; Home has Snooze, Mute and OK
+  const b = e.target.closest("[data-snz]"); if (b && b.dataset.snz !== "ok" && bannerSyms.length) snooze(bannerSyms, b.dataset.snz); dismissBanner(); };
 $("since").onclick = ()=> $("since").classList.remove("show");
 $("bPause").onclick = ()=> togglePause();
 $("mkt").onclick = e=>{ e.stopPropagation(); const p = $("statusPop"); p.classList.toggle("hide"); if (!p.classList.contains("hide")) renderStatus(); };
@@ -2861,14 +2903,14 @@ function showTab(tab){
     B.innerHTML = `
       <div class="field"><label>Live holdings (ETFs and stocks)</label><p>Shares and average cost per share. Cost is optional; it powers the gain figures.</p></div>
       <table class="ed"><thead><tr><th style="width:24%">Ticker</th><th style="width:20%">Shares</th><th style="width:22%">Avg cost</th><th>Account</th><th></th></tr></thead>
-      <tbody id="hBody">${draft.holdings.map((h,i)=>`<tr data-i="${i}"><td><input data-f="sym" value="${esc(h.sym)}" style="text-transform:uppercase"></td><td><input data-f="shares" type="number" step="any" min="0" value="${h.shares??""}"></td><td><input data-f="avg" type="number" step="any" min="0" value="${h.avg??""}" placeholder="—"></td>
+      <tbody id="hBody">${draft.holdings.map((h,i)=>`<tr data-i="${i}"><td><input data-f="sym" value="${esc(h.sym)}" style="text-transform:uppercase"></td><td><input data-f="shares" type="number" inputmode="decimal" step="any" min="0" value="${h.shares??""}"></td><td><input data-f="avg" type="number" inputmode="decimal" step="any" min="0" value="${h.avg??""}" placeholder="—"></td>
         <td>${h._newAcct ? `<input data-f="acct" value="${esc(h.acct||"")}" placeholder="Account name" autofocus>` : `<select data-f="acct">${[...new Set([...accts, h.acct||"Taxable"])].map(a=>`<option ${a===(h.acct||"Taxable")?"selected":""}>${esc(a)}</option>`).join("")}<option value="__new">+ New account…</option></select>`}</td><td><button class="x" data-del="${i}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>
       <button class="btn" id="hAdd" style="margin:8px 0 18px">+ Add holding</button>
       <div class="field"><label>Mutual funds &amp; cash</label><p>For a mutual fund, enter its ticker and shares. A fund has one price a day, set after the 4 PM ET close; with a Twelve Data key (General tab) MW Beta picks it up as soon as the free feed posts it, usually overnight, and says which day each price is from. For cash, leave the ticker blank and type the value. A cash row at $0 is hidden on the main screen and comes back on its own once it's above $0.</p>
         <label style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--fg-2);cursor:pointer"><input type="checkbox" id="fZero" ${settings.showZeroCash?"checked":""}> Show cash rows at $0 anyway</label>
         <label style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--fg-2);cursor:pointer" title="Each fund is matched to the index ETF it has moved with over the last 6 months. Until the fund's official price is posted, MW Beta shows that ETF's move, scaled, in a dashed box marked as an estimate. It is never added to your total."><input type="checkbox" id="fEst" ${settings.fundEst !== false?"checked":""}> Estimate mutual funds between official prices (dashed boxes, never in the total)</label></div>
       <table class="ed"><thead><tr><th>Name</th><th style="width:19%">Ticker</th><th style="width:18%">Shares</th><th style="width:21%">Value ($)</th><th></th></tr></thead>
-      <tbody id="fBody">${draft.fixed.map((f,i)=>`<tr data-i="${i}"><td><input data-g="name" value="${esc(f.name)}"></td><td><input data-g="sym" value="${esc(f.sym||"")}" style="text-transform:uppercase" placeholder="—"></td><td><input data-g="shares" type="number" step="any" min="0" value="${f.shares??""}" placeholder="—"></td><td><input data-g="value" type="number" step="any" value="${f.value??""}"></td><td><button class="x" data-fdel="${i}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>
+      <tbody id="fBody">${draft.fixed.map((f,i)=>`<tr data-i="${i}"><td><input data-g="name" value="${esc(f.name)}"></td><td><input data-g="sym" value="${esc(f.sym||"")}" style="text-transform:uppercase" placeholder="—"></td><td><input data-g="shares" type="number" inputmode="decimal" step="any" min="0" value="${f.shares??""}" placeholder="—"></td><td><input data-g="value" type="number" inputmode="decimal" step="any" value="${f.value??""}"></td><td><button class="x" data-fdel="${i}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>
       <button class="btn" id="fAdd" style="margin:8px 0 14px">+ Add fund or cash</button>
       <div class="err" id="hErr"></div>
       <div class="sh-f" style="padding:10px 0 0;border:0"><button class="btn" id="hCancel">Cancel</button><button class="btn primary" id="hSave">Save holdings</button></div>`;
@@ -2920,20 +2962,20 @@ function showTab(tab){
             <input data-note="1" value="${esc(w.note||"")}" placeholder="note" style="flex:1;min-width:0;font-size:11px;padding:3px 6px;font-weight:400"><input data-g="1" value="${esc(w.grp||"")}" placeholder="section" maxlength="24" list="grpNames" title="Put tickers with the same section name together on the watchlist, e.g. Chips or Power" style="width:78px;font-size:11px;padding:3px 6px;font-weight:400">
             <button class="x" data-wmv="${i}:up" title="Move up the watchlist" ${i===0?"disabled":""}>↑</button><button class="x" data-wmv="${i}:down" title="Move down the watchlist" ${i===cfg.watch.length-1?"disabled":""}>↓</button><button class="x" data-wdel="${i}" title="Remove">✕</button></div>
           <div class="opts ${on?"":"dis"}">
-            <label><input type="checkbox" data-k="redOn" ${ck("redOn")}> Red day: down at least</label><span><input type="number" step="0.5" min="0.5" data-n="dayDrop" value="${w.dayDrop??3}"> %</span>
-            <label><input type="checkbox" data-k="offOn" ${ck("offOn")}> Falls below 52-week high by</label><span><input type="number" step="1" min="1" data-n="offHigh" value="${w.offHigh??10}"> %</span>
-            <label title="A fast drop from today's high, even if the day is only slightly red"><input type="checkbox" data-k="hiOn" ${ck2("hiOn","hiDrop")}> Off today's high by</label><span><input type="number" step="0.5" min="0.5" data-n="hiDrop" value="${w.hiDrop??4}"> %</span>
-            <label title="Scaled to how much this stock normally moves in a day (needs a Twelve Data key)"><input type="checkbox" data-k="sigOn" ${ck2("sigOn","sigDrop")}> Unusual drop: at least</label><span><input type="number" step="0.5" min="0.5" data-n="sigDrop" value="${w.sigDrop??2}"> σ</span>
-            <label title="Price fell this much from its highest point in the last N minutes (a flush), even if the day is barely red"><input type="checkbox" data-k="fastOn" ${ck2("fastOn","fastDrop")}> Fast drop: down</label><span><input type="number" step="0.5" min="0.5" data-n="fastDrop" value="${w.fastDrop??2}"> % in <input type="number" step="5" min="5" max="120" data-n="fastMins" value="${w.fastMins??15}" style="width:48px"> min</span>
-            <label title="The dip rules above only fire when this stock is falling harder than your benchmark, so a sector-wide dip doesn't trigger them. Price alerts always fire."><input type="checkbox" data-k="lagOn" ${w.lagOn?"checked":""}> Dip rules only if lagging ${esc(settings.bench)} by</label><span><input type="number" step="0.5" min="0.5" data-n="lagBy" value="${w.lagBy??2}"> %</span>
+            <label><input type="checkbox" data-k="redOn" ${ck("redOn")}> Red day: down at least</label><span><input type="number" inputmode="decimal" step="0.5" min="0.5" data-n="dayDrop" value="${w.dayDrop??3}"> %</span>
+            <label><input type="checkbox" data-k="offOn" ${ck("offOn")}> Falls below 52-week high by</label><span><input type="number" inputmode="decimal" step="1" min="1" data-n="offHigh" value="${w.offHigh??10}"> %</span>
+            <label title="A fast drop from today's high, even if the day is only slightly red"><input type="checkbox" data-k="hiOn" ${ck2("hiOn","hiDrop")}> Off today's high by</label><span><input type="number" inputmode="decimal" step="0.5" min="0.5" data-n="hiDrop" value="${w.hiDrop??4}"> %</span>
+            <label title="Scaled to how much this stock normally moves in a day (needs a Twelve Data key)"><input type="checkbox" data-k="sigOn" ${ck2("sigOn","sigDrop")}> Unusual drop: at least</label><span><input type="number" inputmode="decimal" step="0.5" min="0.5" data-n="sigDrop" value="${w.sigDrop??2}"> σ</span>
+            <label title="Price fell this much from its highest point in the last N minutes (a flush), even if the day is barely red"><input type="checkbox" data-k="fastOn" ${ck2("fastOn","fastDrop")}> Fast drop: down</label><span><input type="number" inputmode="decimal" step="0.5" min="0.5" data-n="fastDrop" value="${w.fastDrop??2}"> % in <input type="number" inputmode="decimal" step="5" min="5" max="120" data-n="fastMins" value="${w.fastMins??15}" style="width:48px"> min</span>
+            <label title="The dip rules above only fire when this stock is falling harder than your benchmark, so a sector-wide dip doesn't trigger them. Price alerts always fire."><input type="checkbox" data-k="lagOn" ${w.lagOn?"checked":""}> Dip rules only if lagging ${esc(settings.bench)} by</label><span><input type="number" inputmode="decimal" step="0.5" min="0.5" data-n="lagBy" value="${w.lagBy??2}"> %</span>
             <label title="Alert when the price falls to any of these. Prices, or 20d / 50d / 100d / 200d for moving averages."><input type="checkbox" data-k="levelsOn" ${ck("levelsOn")}> Price alerts at</label><span><input type="text" data-l="1" value="${esc([...(w.levels||[]), ...(w.ma||[]).map(n=>n+"d")].join(", "))}" placeholder="e.g. 150, 140, 200d"></span>
             <label title="Once a day: each price alert can fire once per day. Once: it fires one time, then MW takes it off the list. Every cross: it fires each time the price comes back down through it, at least 30 minutes apart and only after a 0.3% climb back above.">Price alerts repeat</label><span><select data-s="lvRepeat"><option value="" ${!w.lvRepeat?"selected":""}>once a day</option><option value="once" ${w.lvRepeat==="once"?"selected":""}>once, then remove</option><option value="cross" ${w.lvRepeat==="cross"?"selected":""}>every cross</option></select></span>
             <label title="Price alerts for this ticker stop after this day. Leave empty to keep them on.">Price alerts end after</label><span><input type="date" data-s="lvUntil" value="${esc(w.lvUntil||"")}" style="width:auto"></span>
             <label title="Off unless you turn it on. Alerts when the price has dropped well under today's VWAP and then climbs back over it. Uses about 40 Twelve Data credits a day per ticker (first 8 tickers), from VWAP's share of the day's budget."><input type="checkbox" data-k="vwapOn" ${w.vwapOn===true?"checked":""}> VWAP reclaim after a flush</label><span class="muted" style="font-size:11px">${settings.tdKey ? "Alert + VWAP on the row" : "Needs a Twelve Data key"}</span>
-            <label title="A quiet note when the price is within this many percent of falling to your next price alert"><input type="checkbox" data-k="nearOn" ${ck("nearOn")}> Heads-up within</label><span><input type="number" step="0.5" min="0" data-n="near" value="${w.near??1.5}"> % of falling to the alert</span>
+            <label title="A quiet note when the price is within this many percent of falling to your next price alert"><input type="checkbox" data-k="nearOn" ${ck("nearOn")}> Heads-up within</label><span><input type="number" inputmode="decimal" step="0.5" min="0" data-n="near" value="${w.near??1.5}"> % of falling to the alert</span>
           </div></div>`; }).join("")}</div>
       <datalist id="grpNames">${[...new Set(cfg.watch.map(w => w.grp).filter(Boolean))].map(g => `<option value="${esc(g)}">`).join("")}</datalist>
-      <div style="display:flex;gap:6px;margin-top:4px"><input id="aSym" placeholder="Add a ticker, e.g. NVDA" maxlength="10" style="flex:1;text-transform:uppercase"><button class="btn primary" id="aAdd">Add</button></div>
+      <div style="display:flex;gap:6px;margin-top:4px"><input id="aSym" placeholder="Add a ticker, e.g. NVDA" maxlength="10" autocapitalize="characters" autocorrect="off" enterkeyhint="go" spellcheck="false" style="flex:1;text-transform:uppercase"><button class="btn primary" id="aAdd">Add</button></div>
       <div class="field" style="margin-top:16px"><label for="aBulk">Paste a list of tickers</label><textarea id="aBulk" rows="2" placeholder="e.g. NVDA, AMD TSM or NASDAQ:MU" spellcheck="false" style="width:100%;resize:vertical"></textarea>
         <p id="aBulkRes">${BULK_HINT}</p>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="aBulkAdd" disabled>Add these</button><button class="btn" id="aCopy">Copy my watchlist</button></div></div>`;
@@ -3101,10 +3143,10 @@ function showTab(tab){
         <button class="x" data-lymv="${k}:up" title="Move up" aria-label="Move ${esc(SEC_NAMES[k])} up" ${i===0?"disabled":""}>↑</button><button class="x" data-lymv="${k}:down" title="Move down" aria-label="Move ${esc(SEC_NAMES[k])} down" ${i===len-1?"disabled":""}>↓</button>${n ? `<button class="x" data-lymv="${k}:left" title="To the column on the left" aria-label="Move ${esc(SEC_NAMES[k])} to the column on the left" ${ci===0?"disabled":""}>←</button><button class="x" data-lymv="${k}:right" title="To the column on the right" aria-label="Move ${esc(SEC_NAMES[k])} to the column on the right" ${ci===n-1?"disabled":""}>→</button>` : ""}
         <label class="sw" title="Show or hide this section"><input type="checkbox" data-lyshow="${k}" ${H[k]?"":"checked"}><span></span></label></div>`;
     B.innerHTML = `<div class="field"><label>Section order</label><p>${n ? `This window is wide enough for ${n} columns, and this is how they are arranged. Drag a row into a column, or use the arrows (← → move it to the next column). A narrow window keeps its own one-column order.` : "Drag the rows, or use the arrows."} Turn a section off to hide it. Keys 1 to ${Math.min(9, ord.length)} jump to the sections in the numbered order.</p>
-        <p class="note ly-hint">On the main screen: drag a section by its header (⠿), or focus a header and press Alt + ↑ ↓${n ? " (← → between columns)" : ""}. <button class="lnk" id="lyArr">Arrange on the main screen</button></p></div>
+        ${PHONE ? `<p class="note ly-hint">Drag ⠿ to move a section. Home keeps its own order; this one sets the order of the Markets switcher.</p>` : `<p class="note ly-hint">On the main screen: drag a section by its header (⠿), or focus a header and press Alt + ↑ ↓${n ? " (← → between columns)" : ""}. <button class="lnk" id="lyArr">Arrange on the main screen</button></p>`}</div>
       <div id="lyList" class="${n ? "ly-cols" : ""}" style="${n ? `--n:${n}` : ""}">${cols.map((c, ci) => `<div class="ly-col" data-lycol="${ci}">${n ? `<div class="ly-ch">${COL_NAME(ci, n).replace(/^the /, "").replace(/^./, x => x.toUpperCase())}</div>` : ""}${c.map((k, i) => row(k, ci, i, c.length)).join("")}${n && !c.length ? `<div class="ly-empty">Drop a section here</div>` : ""}</div>`).join("")}</div>
       <div class="ly-pre"><span class="muted">Start from</span>${LAYOUT_PRESETS.map(p => `<button class="btn" data-lypre="${p.k}" title="${esc(p.tip)}">${esc(p.name)}</button>`).join("")}<button class="btn" id="lyReset" title="News, Portfolio, Markets, Watchlist, Today's alerts, then the newer sections; every section shown, in narrow and wide windows">Reset to default</button>${lyUndo ? `<button class="btn" id="lyUndo">Undo</button>` : ""}</div>
-      <p class="note">Default: ${DEFAULT_LAYOUT.map(k => SEC_NAMES[k]).join(", ")}. Watchlist order: drag a row by its ⠿ grip, or use ↑ ↓ in Settings → Watchlist.</p>`;
+      <p class="note">Default: ${DEFAULT_LAYOUT.map(k => SEC_NAMES[k]).join(", ")}. Watchlist order: ${PHONE ? "open a row and use ⤒ ↑ ↓" : "drag a row by its ⠿ grip"}, or use ↑ ↓ in Settings → Watchlist.</p>`;
     // every change goes through the same path as the main screen, so both stay in step (this tab redraws itself)
     const setCols = C => secCommit(() => { if (n) settings.board = Object.assign({}, settings.board, {[n]: C}); else settings.layout = C[0]; });
     B.onclick = e=>{
@@ -3117,6 +3159,7 @@ function showTab(tab){
     B.onchange = e=>{ const k = e.target.dataset.lyshow; if (!k) return; const on = e.target.checked; secCommit(() => { settings.hideSec = Object.assign({}, settings.hideSec, {[k]: !on}); }); const f = document.querySelector(`[data-lyshow="${k}"]`); if (f) f.focus(); };
     $("lyList").onpointerdown = e=>{
       const r = e.target.closest(".ly-row"); if (!r || e.target.closest("button,label,input") || (e.pointerType === "mouse" && e.button !== 0)) return;
+      if (e.pointerType === "touch" && !e.target.closest(".grip")) return;   // a finger on the row scrolls the list; the ⠿ grip moves it
       e.preventDefault();
       boardDrag(e, {item:r, label:SEC_NAMES[r.dataset.ly], scroller:B, axis:n ? "x" : "y",
         containers:() => [...document.querySelectorAll("#lyList > .ly-col")], items:c => [...c.querySelectorAll(":scope > .ly-row")].filter(x => x !== r),
@@ -3272,7 +3315,7 @@ function palClose(back){ $("pal").classList.add("hide"); if (back !== false && p
 function palCmds(){
   const C = [
     {n:"Refresh prices", k:"R", run:()=>$("bRefresh").click()},
-    {n:settings.compact ? "Full view" : "Compact view", k:"C", run:()=>$("bCompact").click()},
+    ...(PHONE ? [] : [{n:settings.compact ? "Full view" : "Compact view", k:"C", run:()=>$("bCompact").click()}]),
     {n:pausedNow() ? "Resume alerts" : "Pause alerts today", k:"P", run:togglePause},
     {n:"Mark alerts as seen", k:"A", run:()=>{ dismissBanner(); toast("Alerts marked as seen"); }},
     {n:settings.hideAmt ? "Show amounts" : "Hide amounts (total, values, shares, cost, cash)", k:"H", run:toggleHide},
@@ -3283,7 +3326,7 @@ function palCmds(){
     {n:"Copy market brief", run:()=>copyBrief(false)},
     {n:"Market map: about 200 funds at a glance", k:"M", run:()=>openMap()},
     {n:"What's new in this version", run:()=>{ store.set("seenVer", ""); renderWhatsNew(); }},
-    {n:arranging ? "Done arranging sections" : "Arrange sections: move News, Portfolio, Markets and the rest around", run:()=>setArrange(!arranging)},
+    ...(PHONE ? [] : [{n:arranging ? "Done arranging sections" : "Arrange sections: move News, Portfolio, Markets and the rest around", run:()=>setArrange(!arranging)}]),
     ...LAYOUT_PRESETS.map(p => ({n:"Layout: " + p.name, run:()=>lyApply(p.k)})),
     {n:"Layout: reset to default", run:()=>lyApply("default")}
   ];
@@ -3316,10 +3359,54 @@ function palMove(d){
   $("palList").querySelectorAll("[data-pi]").forEach(el => { const on = +el.dataset.pi === palSel; el.classList.toggle("on", on); el.setAttribute("aria-selected", on); if (on) el.scrollIntoView({block:"nearest"}); });
 }
 function palRun(i){ const it = palItems[i]; if (!it) return; palClose(false); it.run(); }
+/* ---------- 7.0: the phone's bottom bar ----------
+   setView(v, sub) shows a page and puts back where you were on it; renderSubnav() draws the Markets switcher;
+   renderTabBadges() puts the unseen-alert count on Watchlist and a dot on News when there are headlines since you last
+   opened it. goSec(k) shows the page a section lives on (it says false off the phone, so the desktop code runs). */
+const scrollAt = {};
+const SUB_NAMES = {markets:"Overview", pulse:"Pulse", radar:"Radar", plan:"Game plan"};
+function tabCurrent(){ document.querySelectorAll("#tabbar [data-view]").forEach(b => b.setAttribute("aria-current", b.dataset.view === VIEW ? "page" : "false")); }
+function setView(v, sub){
+  if (!PHONE) return;
+  const m = $("main"), key = () => VIEW + (VIEW === "markets" ? ":" + (SUB || subs()[0]) : "");
+  scrollAt[key()] = m.scrollTop;
+  if (VIEW === "news" || v === "news") store.set("nwTabSeen", Date.now());   // headlines seen on the way in and on the way out
+  VIEW = v; if (v === "markets") SUB = sub || SUB || subs()[0] || "markets";
+  document.body.dataset.view = v; document.body.dataset.sub = v === "markets" ? SUB : "";
+  renderAll();   // body.compact, .offview, and the page's own section starts fetching (secLive)
+  tabCurrent(); renderSubnav(); renderTabBadges();
+  m.style.scrollBehavior = "auto"; m.scrollTop = scrollAt[key()] || 0; m.style.scrollBehavior = "";
+}
+function renderSubnav(){
+  const el = $("subnav"); if (!PHONE || !el) return;
+  const L = subs(), cur = SUB || L[0];
+  el.innerHTML = L.map(k => `<button role="tab" data-sub="${k}" aria-selected="${k === cur}" aria-current="${k === cur}">${esc(SUB_NAMES[k] || SEC_NAMES[k])}</button>`).join("");
+  el.classList.toggle("hide", L.length < 2);
+}
+function renderTabBadges(){
+  if (!PHONE) return;
+  const n = firedToday().unseen || 0, w = $("tbW");
+  if (w){ w.hidden = !n; w.textContent = n > 9 ? "9+" : n; w.parentElement.setAttribute("aria-label", n ? `Watchlist, ${n} new alert${n > 1 ? "s" : ""}` : "Watchlist"); }
+  const d = $("tbN"), newest = newsItems().reduce((t, x) => Math.max(t, x.t || 0), 0);
+  if (d){ d.hidden = VIEW === "news" || !(newest > store.get("nwTabSeen", 0)); d.parentElement.setAttribute("aria-label", d.hidden ? "News" : "News, new headlines"); }
+}
+function goSec(k){
+  if (!PHONE) return false;
+  setView(viewOf(k), viewOf(k) === "markets" ? k : "");
+  if (k === "log") $("log-sec").scrollIntoView({block:"start"});
+  return true;
+}
+if (PHONE){
+  $("tabbar").onclick = e => { const b = e.target.closest("[data-view]"); if (!b) return; const v = b.dataset.view;
+    if (v === "watch" && (firedToday().unseen || 0)){ markSeen(); setView("watch"); $("log-sec").scrollIntoView({block:"start"}); return; }   // as the bell does
+    if (v === VIEW) $("main").scrollTo({top:0, behavior:"smooth"}); else setView(v); };
+  $("subnav").onclick = e => { const b = e.target.closest("[data-sub]"); if (b) setView("markets", b.dataset.sub); };
+}
 /* open a ticker where it lives: its watchlist row, its holding row, or its market tile */
 function palGo(sym){
   const w = cfg.watch.some(x => (x.sym||"").toUpperCase() === sym), fund = !w && fundSyms().includes(sym), h = !w && (fund || cfg.holdings.some(x => (x.sym||"").toUpperCase() === sym));
-  settings.compact = false; settings.collapsed[w ? "watch" : h ? "portfolio" : "markets"] = false;
+  if (PHONE) setView(w ? "watch" : h ? "portfolio" : "markets", w || h ? "" : "markets");
+  else { settings.compact = false; settings.collapsed[w ? "watch" : h ? "portfolio" : "markets"] = false; }
   if (fund && cfg.fixed.some(f => (f.sym||"").toUpperCase() === sym)) settings.grpCollapsed.__funds = false;
   if (!w && !h && MARKETS.sectors.some(m => m.sym === sym)) settings.secHide = false;
   if (!w && !h){ settings.focus = sym; refreshOne(sym); }
@@ -3409,10 +3496,11 @@ function nwFit(){
   bar.classList.remove("tight", "tighter");
   if (over()){ bar.classList.add("tight"); if (over()) bar.classList.add("tighter"); }
 }
-function renderNews(){
+function renderNews(){ renderNewsBody(); if (PHONE) safe("tab badges", renderTabBadges); }
+function renderNewsBody(){
   const sec = $("nw-sec"), body = $("nw-body"), sum = $("nw-sum"); if (!sec) return;
   const items = newsItems(), fk = focusKey(), nNew = items.filter(nwIsNew).length, top = items[0];
-  const shut = !!settings.collapsed.news || !!settings.compact;
+  const shut = folded("news") || isCompact(), livePeek = PHONE ? NW_PEEK : NW_LIVE_PEEK;   // 7.0: the phone's Live tab shows 3 lines, like the others
   sum.innerHTML = (nNew ? `<span class="nw-new" title="Headlines from the last 24 hours you haven't opened yet">${nNew} new</span>` : "")
     + (shut && top ? `<span class="nw-latest" title="${esc(trH(top))}">${top.syms[0] ? `<b>${esc(top.syms[0])}</b> ` : ""}${esc(trH(top))}</span>` : nwBusy ? `<span class="muted">updating…</span>` : news.at ? `<span class="muted" title="Headlines refresh every 15 minutes">updated ${timeStr(news.at)}</span>` : "");
   const anyWire = WIRE_SRC.some(x => wireOn(x.k) && wireAvail(x));
@@ -3425,7 +3513,7 @@ function renderNews(){
   const chipSyms = Object.keys(cnt).sort((a, b) => cnt[b].n - cnt[a].n || a.localeCompare(b));
   const sym = chipSyms.includes(nwSym) ? nwSym : ""; if (!sym) nwSym = "";
   const L = sym ? inTab.filter(n => n.syms.includes(sym)) : inTab, all = !!settings.newsAll || !!sym;
-  const shown = L.slice(0, all ? (live ? NW_LIVE_MAX : NW_MAX) : (live ? NW_LIVE_PEEK : NW_PEEK));
+  const shown = L.slice(0, all ? (live ? NW_LIVE_MAX : NW_MAX) : (live ? livePeek : NW_PEEK));
   if (nwOpen && !shown.some(n => n.id === nwOpen)){ const o = L.find(n => n.id === nwOpen); if (o) shown.push(o); else nwOpen = null; }
   let day = "";
   const dayHdr = n => { if (!all) return ""; const d = dayOf(n.t); if (d === day) return ""; day = d;
@@ -3437,7 +3525,7 @@ function renderNews(){
     ${chipSyms.length > 1 && !live ? `<div class="nw-chips">${chipSyms.slice(0, 14).map(x => `<button data-nwsym="${esc(x)}" class="${x === sym ? "on" : ""}" title="${x === sym ? "Show every ticker again" : "Show only " + esc(x) + " headlines"}">${esc(x)}<span>${cnt[x].n}</span>${cnt[x].nw ? `<i></i>` : ""}${x === sym ? ` ✕` : ""}</button>`).join("")}</div>` : ""}
     <div class="nw-list${live ? " live" : ""}">${shown.map(n => dayHdr(n) + nwRow(n, live)).join("") || `<div class="empty" style="padding:8px 4px">Nothing here right now.</div>`}</div>
     ${sym ? `<div class="nw-foot"><span class="muted">${L.length} headline${L.length === 1 ? "" : "s"} on ${esc(sym)}</span><button class="rbtn" data-nwsym="${esc(sym)}">Show every ticker</button></div>`
-      : L.length > (live ? NW_LIVE_PEEK : NW_PEEK) ? `<div class="nw-foot"><button class="rbtn" data-nw="more">${all ? "Show fewer" : `Show all ${Math.min(L.length, live ? NW_LIVE_MAX : NW_MAX)} headlines`}</button></div>` : ""}
+      : L.length > (live ? livePeek : NW_PEEK) ? `<div class="nw-foot"><button class="rbtn" data-nw="more">${all ? "Show fewer" : `Show all ${Math.min(L.length, live ? NW_LIVE_MAX : NW_MAX)} headlines`}</button></div>` : ""}
     ${live ? liveFoot() : ""}`;
   nwFit(); refocus(fk);
 }
@@ -3703,6 +3791,8 @@ function liveBar(){
   return `<div class="nw-lf" role="group" aria-label="Filter the live feed">${F.map(([k, n]) => `<button data-livef="${k}" class="${k === f ? "on" : ""}" aria-pressed="${k === f}">${n}</button>`).join("")}</div>` + wireCallout();
 }
 function wireCallout(){
+  // 7.0: on the phone the note shows until its ✕ is tapped
+  if (PHONE && !NATIVE) return store.get("wireNoteSeen", 0) ? "" : `<div class="callout nw-up"><button class="x" data-act="wirenote" aria-label="Hide this note" title="Hide this note">✕</button><b>Press wires and SEC filings stream in the MW desktop app</b>Browsers can't read those sites directly (they block other pages). Here you get Alpaca and Finnhub news.</div>`;
   return (NATIVE && wireNative === false ? `<div class="callout nw-up"><b>Update the desktop app for press wires and SEC filings</b>MW app 1.3 reads GlobeNewswire, PR Newswire, Business Wire, SEC EDGAR and the Fed directly, within seconds of release. Download it from the update banner or ⋯ → About.</div>`
       : !NATIVE ? `<div class="callout nw-up"><b>Press wires and SEC filings stream in the MW desktop app</b>Browsers can't read those sites directly (they block other pages). Here you get Alpaca and Finnhub news.</div>` : "");
 }
@@ -3713,6 +3803,7 @@ function liveFoot(){
 }
 /* open the News section on one ticker (from a row's details, or Ctrl+K) */
 function newsJump(sym){
+  if (PHONE){ (settings.hideSec || {}).news = false; settings.newsTab = "all"; nwSym = sym || ""; saveSettings(); goSec("news"); const f = $("nw-sec").querySelector(".nw"); if (f) f.focus({preventScroll:true}); return; }
   settings.compact = false; settings.collapsed.news = false; (settings.hideSec || {}).news = false; settings.newsTab = "all"; nwSym = sym || ""; saveSettings(); renderAll();
   const sec = $("nw-sec"); sec.scrollIntoView({behavior:"smooth", block:"start"});
   const first = sec.querySelector(".nw"); if (first) first.focus({preventScroll:true});
@@ -3921,7 +4012,7 @@ document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && refr
   if (wco){ apply(); wco.addEventListener("geometrychange", apply); }
   try{
     const standalone = matchMedia("(display-mode: standalone)").matches || matchMedia("(display-mode: window-controls-overlay)").matches;
-    if (standalone && !store.get("sized", false)){ store.set("sized", true); window.resizeTo(440, 900); }
+    if (standalone && matchMedia("(pointer:fine)").matches && !store.get("sized", false)){ store.set("sized", true); window.resizeTo(440, 900); }
   }catch(e){}
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 })();
@@ -4144,11 +4235,13 @@ function renderWhatsNew(){
   const seen = store.get("seenVer", "");
   if (firstRun && !cameOver && !seen){ store.set("seenVer", WHATS_NEW.ver); return; }   // a brand-new setup has nothing to compare with
   if (seen && !newer(WHATS_NEW.ver, seen)){ el.classList.remove("show"); return; }
-  el.innerHTML = `<b>${WHATS_NEW.title}</b><ul>${WHATS_NEW.items.map(t => `<li>${t}</li>`).join("")}</ul><button class="btn primary" data-wn="ok">Got it</button> <button class="lnk" data-wn="all" style="margin-left:8px">Everything that changed</button><button class="x" data-wn="ok" aria-label="Close">×</button>`;
+  el.innerHTML = `<b>${WHATS_NEW.title}</b><ul>${WHATS_NEW.items.map(t => `<li>${t}</li>`).join("")}</ul><button class="btn primary" data-wn="ok">Got it</button>${PHONE ? ` <button class="lnk" data-wn="list" style="margin-left:8px">Show the list</button>` : ""} <button class="lnk" data-wn="all" style="margin-left:8px">Everything that changed</button><button class="x" data-wn="ok" aria-label="Close">×</button>`;
+  el.classList.toggle("fold", PHONE);   // 7.0: on the phone it is one line until "Show the list", so an alert stays near the top
   el.classList.add("show");
 }
 $("whatsnew").onclick = e => { const b = e.target.closest("[data-wn]"); if (!b) return;
   if (b.dataset.wn === "all"){ openExt(WHATS_NEW.url); return; }
+  if (b.dataset.wn === "list"){ $("whatsnew").classList.remove("fold"); return; }
   store.set("seenVer", WHATS_NEW.ver); $("whatsnew").classList.remove("show"); };
 renderVersion(); setTimeout(()=>checkUpdates(), 4000); setInterval(()=>checkUpdates(), 60*60e3);   // am I on the latest version?
 // every 30 s: keep the status light and "x min ago" honest, and re-check that MW can still see prices
@@ -4175,6 +4268,10 @@ if (BETA && onBeta() && (firstRun || raw.get("mw_betaOk") == null) && liveSetup(
   mwLog("info", "beta: copied your MW setup " + (firstRun ? "on first start" : "on joining again"));
 });
 safe("what's new", renderWhatsNew);
+if (PHONE) safe("phone shell", () => {   // 7.0: the alert banner first on every page (under the Markets switcher), then open on Home
+  const main = $("main"); main.prepend($("banner")); $("banner").after($("blind")); main.prepend($("subnav"));
+  document.body.dataset.view = "home"; tabCurrent(); renderSubnav(); renderTabBadges();
+});
 renderAll(); safe("badge", updateBadge); safe("health", ()=>renderBlind());
 if (hadOwn) toast("Copied your current setup from MW");
 if (BETA && onBeta()) raw.set("mw_betaOk", String(Date.now()));   // tells MW the beta started, so it keeps opening it

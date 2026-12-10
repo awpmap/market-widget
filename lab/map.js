@@ -374,6 +374,7 @@ function mapDetail(){
   root.addEventListener("change", e => { const p = e.target.closest("[data-mpp]"); if (!p) return;
     const h = Object.assign({}, mapCfg().hide); if (p.checked) delete h[p.dataset.mpp]; else h[p.dataset.mpp] = true;
     mapSet("hide", h); MAP.laidKey = ""; mapBar(); mapLayout(); mapPaint(); if (p.checked) mapTick(true); });
+  if (PHONE) $("mpFind").placeholder = "Find a fund";   // 7.0: no "/" key on a phone
   $("mpFind").addEventListener("input", e => { MAP.find = e.target.value; mapPaint(); });
   $("mpFind").addEventListener("keydown", e => {
     if (e.key === "Enter"){ const f = MAP.find.trim().toUpperCase(); const hit = MAP.all.find(i => i.sym === f) || MAP.all.find(i => i.sym.startsWith(f)) || MAP.all.find(i => i.name.toUpperCase().includes(f));

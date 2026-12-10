@@ -207,7 +207,7 @@ function rdCss(){
 .radar-top .seg button{white-space:nowrap}
 .radar-sp{flex:1}
 .radar-ib{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:24px;min-width:26px;padding:0 6px;border-radius:7px;color:var(--muted);font-size:11px;position:relative;flex:none}
-.radar-ib:hover{background:var(--surface-2);color:var(--fg)}
+@media (hover:hover){ .radar-ib:hover{background:var(--surface-2);color:var(--fg)} }
 .radar-ib[aria-pressed="true"]{color:var(--accent)}
 .radar-ib svg{width:14px;height:14px}
 .radar-ib.set::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
@@ -245,7 +245,7 @@ function rdCss(){
 .radar-dot.hot{opacity:1;width:9px;height:9px;z-index:2}
 .radar-dot.mine{opacity:1;z-index:3;box-shadow:0 0 0 1.5px var(--surface-2),0 0 0 3px var(--accent)}
 .radar-dot.lab{z-index:4}
-.radar-dot:hover,.radar-dot.hl{opacity:1;z-index:6;box-shadow:0 0 0 1.5px var(--surface-2),0 0 0 3.5px var(--fg)}
+.radar-dot.hl{opacity:1;z-index:6;box-shadow:0 0 0 1.5px var(--surface-2),0 0 0 3.5px var(--fg)} @media (hover:hover){ .radar-dot:hover{opacity:1;z-index:6;box-shadow:0 0 0 1.5px var(--surface-2),0 0 0 3.5px var(--fg)} }
 .radar-dot b{position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:5px;font:600 10px var(--font);color:var(--fg);white-space:nowrap;pointer-events:none;text-shadow:0 0 3px var(--surface-2),0 0 3px var(--surface-2),0 0 2px var(--surface-2)}
 .radar-dot.lf b{left:auto;right:100%;margin:0 5px 0 0}
 .radar-dot.ping::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:1.5px solid var(--warn);animation:radarPing 1.7s ease-out infinite}
@@ -253,20 +253,20 @@ function rdCss(){
 .radar-ax{position:absolute;font:500 9.5px var(--font);color:var(--muted);pointer-events:none}
 .radar-ax.y{left:6px;top:3px}
 .radar-q{position:absolute;right:5px;top:4px;width:16px;height:16px;border-radius:50%;font:600 10px var(--font);color:var(--muted);border:1px solid var(--line-2);line-height:1;z-index:7;background:var(--surface-2)}
-.radar-q:hover{color:var(--fg);border-color:var(--accent)}
+@media (hover:hover){ .radar-q:hover{color:var(--fg);border-color:var(--accent)} }
 .radar-pings{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 8px;font-size:11px;color:var(--muted)}
 .radar-pings:empty{display:none}
 .radar-pg{display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border-radius:10px;font-size:10.5px;color:var(--fg-2);background:color-mix(in srgb,var(--warn) 16%,transparent);white-space:nowrap}
 .radar-pg b{color:var(--warn);font-weight:700}
 .radar-pg.old{background:var(--surface-2)}
 .radar-pg.old b{color:var(--fg-2)}
-.radar-pg:hover{box-shadow:inset 0 0 0 1px var(--warn)}
+@media (hover:hover){ .radar-pg:hover{box-shadow:inset 0 0 0 1px var(--warn)} }
 .radar-list{display:grid;grid-template-columns:minmax(50px,auto) minmax(56px,1fr) auto auto 22px;column-gap:8px;margin:0 -12px}
 .radar-cap,.radar-row{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;padding:8px 12px}
 .radar-cap{padding-top:0;padding-bottom:5px;font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);white-space:nowrap}
 .radar-cap .r{text-align:right}
 .radar-row{row-gap:5px;border-top:1px solid color-mix(in srgb,var(--line) 60%,transparent);cursor:pointer;position:relative;scroll-margin-top:46px}
-.radar-row:hover{background:color-mix(in srgb,var(--surface-2) 55%,transparent)}
+@media (hover:hover){ .radar-row:hover{background:color-mix(in srgb,var(--surface-2) 55%,transparent)} }
 .radar-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .radar-row.surge::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--warn)}
 .radar-s{display:flex;align-items:center;gap:5px;font-weight:600;white-space:nowrap}
@@ -287,7 +287,7 @@ function rdCss(){
 .radar-c{display:flex;justify-content:flex-end}
 .radar-a{display:flex;justify-content:flex-end}
 .radar-add{width:22px;height:22px;border-radius:6px;color:var(--muted);font-size:15px;line-height:20px;text-align:center}
-.radar-add:hover{background:var(--surface-2);color:var(--accent)}
+@media (hover:hover){ .radar-add:hover{background:var(--surface-2);color:var(--accent)} }
 .radar-tags{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px}
 .radar-tags:empty{display:none}
 .radar-tag{font:500 10.5px/1.55 var(--font);padding:0 6px;border-radius:5px;background:var(--surface-2);color:var(--fg-2);white-space:nowrap}
@@ -483,7 +483,7 @@ function rdScope(list, x){
 }
 function radarPaint(force){
   const S = RADAR.sec; if (!S) return;
-  const now = Date.now(), on = alpOn(), c = rdCfg(), view = rdView(), mine = mySyms(), open = !settings.collapsed.radar && !settings.compact;
+  const now = Date.now(), on = alpOn(), c = rdCfg(), view = rdView(), mine = mySyms(), open = !folded("radar") && !isCompact();
   if (!open){ if (RADAR.sum !== "shut"){ RADAR.sum = "shut"; S.sum.innerHTML = `<span class="muted">Open to scan</span>`; } RADAR.sig = ""; return; }
   let nv = 0; try{ nv = (typeof wireV === "number" ? wireV : 0) + ":" + ((news && news.at) || 0); }catch(e){}
   const sig = [RADAR.ver, on ? 1 : 0, settings.alpKey ? 1 : 0, view, c.minPx, c.minDv, c.more, c.scope, c.filt, mine.join(), cfg.holdings.length, E.radarPhase(now, clockOpts()).ph, Math.floor(now / 60e3),

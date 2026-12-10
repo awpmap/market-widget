@@ -118,6 +118,25 @@ check(await page.locator("#wl-body .wrow").count() === 2, "watchlist renders 2 r
 check(/MW Beta/.test(await page.title()), "title says MW Beta");
 check(await page.locator(".riskx .rk-h").count() === 1 && /measured from price history/.test(await page.locator(".riskx").innerText()), "risk block measured from price history");
 await shot("1-start");
+// 7.0: a desktop window never gets the phone shell: no phone class, no bottom bar, the 40 px bar with ↻ and the bell
+check(await page.evaluate(() => !document.documentElement.classList.contains("phone") && !matchMedia("(hover:none) and (pointer:coarse)").matches), "desktop (420 px): no phone class");
+check(await page.evaluate(() => !settings.phoneInit && !settings.riskHide && !(settings.plan || {}).hot), "desktop: the phone's first-start settings (Risk folded, Needs a look) stay unset");
+check(await page.evaluate(() => getComputedStyle(document.getElementById("tabbar")).display === "none" && getComputedStyle(document.getElementById("subnav")).display === "none" && getComputedStyle(document.getElementById("bFind")).display === "none"
+  && getComputedStyle(document.getElementById("bRefresh")).display !== "none" && getComputedStyle(document.getElementById("bAlerts")).display !== "none" && document.getElementById("titlebar").offsetHeight === 40), "desktop: no bottom bar, no Find button, ↻ and the bell in a 40 px bar");
+// J5: hover rules moved into @media (hover:hover) still work with a mouse
+await page.mouse.move(2, 2); await advance(300, 100);
+const hrowBg = () => page.evaluate(() => getComputedStyle(document.querySelector("#pf-body .hrow")).backgroundColor);
+const bg0 = await hrowBg(); await page.hover("#pf-body .hrow"); await advance(300, 100);
+check(await hrowBg() !== bg0, "desktop: a holding row still lights up under the mouse");
+await page.mouse.move(2, 2);
+// J9: in Compact view and Arrange mode a header sits inside its card (it was 10 px above it)
+const hdrOff = () => page.evaluate(() => [...document.querySelectorAll("#main > .sec:not(.hide)")].filter(x => x.offsetHeight).slice(0, 2).map(x => x.querySelector(".sec-h").getBoundingClientRect().top - x.getBoundingClientRect().top));
+await page.evaluate(() => { settings.compact = true; renderAll(); }); await advance(500, 100);
+const offC = await hdrOff();
+await page.evaluate(() => { settings.compact = false; renderAll(); setArrange(true); }); await advance(500, 100);
+const offA = await hdrOff();
+await page.evaluate(() => setArrange(false)); await advance(500, 100);
+check(offC.length === 2 && offA.length === 2 && [...offC, ...offA].every(d => d >= 0 && d <= 2), "desktop: Compact and Arrange headers sit inside their cards (" + [...offC, ...offA].map(d => d.toFixed(1)).join(", ") + ")");
 const cashNames = await page.locator("#pf-body .grp-h[data-grp=__cash] + .grp-rows .hrow .s").evaluateAll(els => els.map(e => e.firstChild.textContent.trim()));
 check(cashNames.join("|") === "Cash (Taxable)|Cash (Roth)", "cash rows keep their names from Settings (" + cashNames.join(", ") + ")");
 check(await page.locator("#pf-body .hrow .tk").count() >= 3, "holding rows show the ticker in its own cell");
@@ -713,6 +732,7 @@ console.log("Per-share dollars and the 6.0 screen (6.0)");
   const pill = async sel => (await p7.locator(sel + " .dchg").first().evaluate(e => [...e.children].map(c => c.textContent).join(" ")).catch(() => ""));
   const hA = '[data-row="h:AAA:Taxable"]', hB = '[data-row="h:BBB:Taxable"]';
   await p7.goto(BASE); await adv(30000);
+  check(await p7.evaluate(() => !document.documentElement.classList.contains("phone")), "desktop app window (400 x 760): no phone class");
   // what's new: once, after the update
   const wn = await p7.locator("#whatsnew").innerText();
   check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.6/.test(wn) && /Notifications/.test(wn), "after the update, one card says what is new in 6.6");
@@ -1974,6 +1994,148 @@ The change in total nonfarm payroll employment for September was revised down by
   check(errsE.length === 0, "no page errors in the economic results checks" + (errsE.length ? ": " + [...new Set(errsE)].slice(0, 4).join(" | ") : ""));
   await ctxE.close();
 }
+
+/* ===== PHONE HARNESS (7.0) BEGIN: iPhone contexts (Safari, the Home Screen app, 360 x 740, sideways). J1 to J13 here;
+   Lanes D and E and J21 add their checks below. Every context above is a desktop one. ===== */
+{
+  console.log("\nPhone (7.0)");
+  const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1";
+  const phoneCtx = async (w, h, app) => { const c = await browser.newContext({viewport:{width:w, height:h}, deviceScaleFactor:3, isMobile:true, hasTouch:true, userAgent:IPHONE_UA, timezoneId:"America/Chicago"});
+    if (app) await c.addInitScript(() => Object.defineProperty(navigator, "standalone", {get: () => true})); return c; };
+  const T10 = ["AAA","BBB","CCC","DDD","EEE","FFF","GGG","HHH","III","JJJ"], lvJ = Math.round(pcOf("JJJ") * 0.97);
+  const PCFG = {holdings:T10.map((sym, i) => ({sym, shares:5 + i, acct:i < 5 ? "Taxable" : "Roth"})), fixed:[{name:"Cash (Taxable)", value:1000}, {name:"Cash (Roth)", value:500}],
+    watch:T10.map(sym => ({sym, dayDrop:10, levels:sym === "JJJ" ? [lvJ] : [], near:0}))};
+  const FACTORY = {planInit:1, radarInit:1, pulse63:1, collapsed:{plan:true, radar:true, pulse:true}};
+  const phonePage = async (w, h, o = {}) => {
+    const c = await phoneCtx(w, h, o.app), p = await c.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message));
+    await p.addInitScript(([cfg, st, seen]) => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify(st)); localStorage.setItem("mwlab_seenVer", JSON.stringify(seen)); localStorage.setItem("mwlab_cfg", JSON.stringify(cfg)); },
+      [o.cfg || PCFG, Object.assign({key:"test", tdKey:"test", refresh:30}, FACTORY, o.settings || {}), o.seen || "99.0.0"]);
+    let t = Date.parse("2026-11-05T15:30:00Z"); simNow = t; Object.keys(px).forEach(k => delete px[k]);
+    await p.clock.install({time:t});
+    const adv = async (ms, step = 1000) => { for (let i = 0; i < ms; i += step) { t += step; simNow = t; await p.clock.runFor(step); await p.waitForTimeout(25); } };
+    const settle = async (ms = 600) => { await adv(ms, 100); await p.waitForTimeout(250); };   // also lets a smooth scroll finish
+    if (o.before) await o.before(p);
+    await p.goto(BASE); await adv(o.wait || 20000);
+    return {c, p, adv, settle, errs};
+  };
+  const vis = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden"; }, sel);
+  const tap = async (P, sel) => { await P.p.locator(sel).first().tap(); await P.settle(); };
+
+  /* ---------- iPhone Safari, 390 x 844 ---------- */
+  const A = await phonePage(390, 844, {seen:"6.5.0"}), pA = A.p;
+  // J1: the switch
+  check(await pA.evaluate(() => ["phone", "ios", "ios-safari"].every(c => document.documentElement.classList.contains(c)) && !document.documentElement.classList.contains("ios-app") && PHONE && IOS && !IOS_APP), "phone: an iPhone in Safari gets phone ios ios-safari");
+  // J3: the app bar
+  check(await pA.evaluate(() => { const r = document.getElementById("bFind").getBoundingClientRect(); return r.width >= 44 && r.height >= 44; }), "phone: Find is in the bar, at least 44 x 44");
+  check(await pA.evaluate(() => getComputedStyle(document.getElementById("bRefresh")).display === "none" && getComputedStyle(document.getElementById("bAlerts")).display === "none"), "phone: ↻ and the bell leave the bar");
+  await tap(A, "#bFind");
+  check(await pA.evaluate(() => !document.getElementById("pal").classList.contains("hide")), "phone: tapping Find opens the ticker finder");
+  await pA.evaluate(() => palClose()); await A.settle(200);
+  // J6, J7: Home
+  check(await pA.evaluate(() => { const b = [...document.querySelectorAll("#tabbar [data-view]")]; return b.length === 5 && b.every(x => x.getBoundingClientRect().height >= 44); }), "phone: five tab buttons, each at least 44 px tall");
+  check(await pA.evaluate(() => document.querySelector('#tabbar [data-view="home"]').getAttribute("aria-current") === "page" && document.body.classList.contains("compact") && document.body.dataset.view === "home"), "phone: MW opens on Home, in the compact view");
+  check(await pA.evaluate(() => { const v = document.querySelector("#pf-body .hero .val"); return !!v && v.getClientRects().length > 0 && getComputedStyle(v).fontSize === "28px"; }), "phone: Home shows the big total (28 px)");
+  check(await vis(pA, "#log-sec") && await pA.evaluate(() => [...document.querySelectorAll("#log-body > div")].filter(d => d.getClientRects().length).length <= 3), "phone: Home shows Today's alerts, 3 lines at most");
+  check(await pA.evaluate(() => settings.riskHide === true && (settings.plan || {}).hot === true && settings.phoneInit === 1), "phone: the first start folds Risk and opens Game plan on Needs a look");
+  check(await pA.evaluate(() => [...document.querySelectorAll(".sec-grip")].every(g => !g.getClientRects().length)), "phone: no drag grips on the section headers");
+  check(await pA.evaluate(() => !settings.compact && JSON.parse(localStorage.mwlab_settings).compact !== true), "phone: Home doesn't touch the saved Compact setting");
+  // an alert on the 10th ticker
+  px.JJJ = +(lvJ * 0.99).toFixed(2); await A.adv(40000);
+  check(await pA.evaluate(() => { const r = [...document.querySelectorAll("#strip .srow")], v = r.map(x => x.getClientRects().length > 0); return r.length === 10 && v.slice(0, 8).every(Boolean) && !v[8] && v[9]; }), "phone: Home shows watchlist rows 1-8 and the alerting 10th");
+  check(await pA.evaluate(() => /All 10 on the Watchlist/.test(document.getElementById("strip").innerText)), "phone: Home links to all 10 on the Watchlist");
+  check(await pA.evaluate(() => { const b = document.getElementById("tbW"); return !b.hidden && b.textContent === "1"; }), "phone: the Watchlist tab shows 1 unseen alert");
+  // J8: alerts first
+  check(await pA.evaluate(() => { const b = document.getElementById("banner"), w = document.getElementById("whatsnew"); return b.classList.contains("show") && w.classList.contains("show") && b.getBoundingClientRect().top < w.getBoundingClientRect().top && w.getBoundingClientRect().height < 100; }), "phone: the alert banner sits above a one-line What's-new card");
+  check(await pA.evaluate(() => /Show the list/.test(document.getElementById("whatsnew").innerText)), "phone: the What's-new card offers Show the list");
+  // J6: Portfolio
+  await tap(A, '#tabbar [data-view="portfolio"]');
+  check(await pA.evaluate(() => [...document.querySelectorAll("#main > .sec")].filter(s => s.getClientRects().length).map(s => s.id).join() === "pf-sec" && settings.compact === false && JSON.parse(localStorage.mwlab_settings).compact !== true), "phone: the Portfolio page shows Portfolio only, and Compact stays off in Settings");
+  check(await pA.evaluate(() => { const b = document.getElementById("banner"); return b.classList.contains("show") && b.getBoundingClientRect().height < 40; }), "phone: on another page the banner is one line");
+  const scrollTo = y => pA.evaluate(y => { const m = document.getElementById("main"); m.style.scrollBehavior = "auto"; m.scrollTop = y; m.style.scrollBehavior = ""; }, y);
+  const top = () => pA.evaluate(() => Math.round(document.getElementById("main").scrollTop));
+  await scrollTo(300); await A.settle(200);
+  await tap(A, '#tabbar [data-view="news"]'); await tap(A, '#tabbar [data-view="portfolio"]');
+  check(await top() === 300, "phone: each page remembers where you were");
+  { const at = await pA.evaluate(() => { const s = document.querySelector("#titlebar .spacer").getBoundingClientRect(), b = document.getElementById("titlebar").getBoundingClientRect(); return [s.left + s.width / 2, b.bottom - 24]; });
+    await pA.touchscreen.tap(at[0], at[1]); await A.settle(); }
+  check(await top() === 0, "phone: a tap on the bar's empty space goes back to the top");
+  await scrollTo(300); await A.settle(200); await tap(A, '#tabbar [data-view="portfolio"]');
+  check(await top() === 0, "phone: tapping the page you're on goes back to the top");
+  await tap(A, "#banner");
+  check(await pA.evaluate(() => document.body.dataset.view === "home" && document.getElementById("banner").classList.contains("show")), "phone: a tap on the one-line banner goes to Home and keeps the alert");
+  // J7: a watchlist row on Home opens on the Watchlist page
+  await tap(A, '#strip [data-wsym="JJJ"]'); await A.settle(1200);
+  check(await pA.evaluate(() => { const r = document.querySelector('[data-row="w:JJJ"]'), b = r && r.getBoundingClientRect(), m = document.getElementById("main").getBoundingClientRect();
+    return document.body.dataset.view === "watch" && !!r && r.getAttribute("aria-expanded") === "true" && b.top >= m.top - 1 && b.top < m.bottom; }), "phone: a watchlist row on Home opens that row on the Watchlist page");
+  // J6: the Watchlist tab with an unseen alert opens Today's alerts and marks it seen
+  await tap(A, '#tabbar [data-view="home"]'); await tap(A, '#tabbar [data-view="watch"]');
+  check(await pA.evaluate(() => { const r = document.getElementById("log-sec").getBoundingClientRect(), m = document.getElementById("main").getBoundingClientRect(); return firedToday().unseen === 0 && r.top >= m.top - 1 && r.top < m.bottom - 40 && document.getElementById("tbW").hidden; }), "phone: the Watchlist tab with an alert waiting opens Today's alerts and marks it seen");
+  check(await pA.evaluate(() => { const l = document.querySelector("#log-body [data-chart]"); return !!l && l.dataset.chart === "JJJ" && getComputedStyle(l).cursor === "pointer"; }), "phone: an alert line opens its chart");
+  // J7, J6: the Game plan line on Home, then its page
+  await tap(A, '#tabbar [data-view="home"]');
+  const fold0 = await pA.evaluate(() => JSON.stringify(settings.collapsed));
+  await tap(A, "#plan-sec .sec-h"); await A.adv(8000);
+  check(await pA.evaluate(f => document.body.dataset.view === "markets" && document.body.dataset.sub === "plan" && JSON.stringify(settings.collapsed) === f, fold0), "phone: the Game plan line on Home opens its page and folds nothing");
+  check(await pA.evaluate(() => document.querySelectorAll("#plan-sec .pl-row").length > 0 && secLive("plan") && !secLive("pulse") && !secLive("radar")), "phone: Game plan has rows and is the only Markets section that fetches");
+  await tap(A, "#plan-sec .sec-h");
+  check(await vis(pA, "#plan-sec .sec-b"), "phone: a header tap on a page never folds it");
+  check(await pA.evaluate(() => document.getElementById("subnav").innerText.replace(/\s+/g, " ").trim() === "Overview Pulse Radar Game plan"), "phone: the Markets switcher reads Overview, Pulse, Radar, Game plan");
+  check(await pA.evaluate(() => /Needs a look \d/.test(document.getElementById("pl-hotb").textContent)), "phone: Needs a look carries its count");
+  // J3: Refresh now, in the clock pill's pop-up
+  await tap(A, "#mkt");
+  const q0 = Object.values(quoteCalls).reduce((a, b) => a + b, 0);
+  await tap(A, '#statusPop [data-act="refreshnow"]'); await A.adv(5000);
+  check(Object.values(quoteCalls).reduce((a, b) => a + b, 0) > q0 && await pA.evaluate(() => document.getElementById("statusPop").classList.contains("hide")), "phone: Refresh now in the clock pill's pop-up refreshes prices");
+  // J4: no zoom when a field is tapped, and the right keyboard
+  const small = tab => pA.evaluate(tab => { openSheet(tab); const bad = [...document.querySelectorAll("#shBody input:not([type=checkbox]):not([type=radio]), #shBody select, #shBody textarea")].filter(e => e.getClientRects().length && parseFloat(getComputedStyle(e).fontSize) < 16).map(e => e.id || e.dataset.n || e.tagName); closeSheet(); return bad; }, tab);
+  const sG = await small("general"), sW = await small("alerts");
+  check(!sG.length && !sW.length, "phone: every field in Settings → General and Watchlist is at least 16 px" + (sG.length + sW.length ? " (" + [...sG, ...sW].join(", ") + ")" : ""));
+  check(await pA.evaluate(() => { const i = document.getElementById("wAddSym"); return i.getAttribute("autocapitalize") === "characters" && i.getAttribute("enterkeyhint") === "go"; }), "phone: Add a ticker opens the keyboard in capitals");
+  check(await pA.evaluate(() => { openSheet("alerts"); const n = [...document.querySelectorAll('#shBody input[type="number"]')]; closeSheet(); return n.length > 0 && n.every(x => x.inputMode === "decimal"); }), "phone: rule numbers bring up the number keypad");
+  // J10: Settings → Layout: a swipe scrolls, only ⠿ moves a row
+  await pA.evaluate(() => openSheet("layout")); await A.settle(300);
+  const cdp = await A.c.newCDPSession(pA);
+  const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", {type, touchPoints: type === "touchEnd" ? [] : [{x, y, id: 1}]});
+  const swipe = async (x, y, dx, dy) => { await touch("touchStart", x, y); for (let i = 1; i <= 12; i++){ await touch("touchMove", x + dx * i / 12, y + dy * i / 12); await A.adv(32, 16); } await touch("touchEnd", x + dx, y + dy); await A.settle(300); };
+  const ly0 = await pA.evaluate(() => JSON.stringify(layoutOrder()));
+  const nameAt = await pA.evaluate(() => { const r = document.querySelectorAll("#lyList .ly-row b")[3].getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; });
+  await swipe(nameAt[0], nameAt[1], 0, -200);
+  check(await pA.evaluate(() => JSON.stringify(layoutOrder())) === ly0, "phone: a swipe on a Layout row's name moves nothing");
+  const gripAt = await pA.evaluate(() => { const r = document.querySelector("#lyList .ly-row .grip").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+  await swipe(gripAt[0], gripAt[1], 0, 150);
+  check(await pA.evaluate(() => JSON.stringify(layoutOrder())) !== ly0, "phone: a drag on ⠿ moves the row");
+  check(await pA.evaluate(() => /Drag ⠿ to move a section/.test(document.getElementById("shBody").innerText) && !document.getElementById("lyArr")), "phone: Layout says to drag ⠿, with no Arrange button");
+  await pA.evaluate(() => closeSheet());
+  check(A.errs.length === 0, "phone: no page errors (Safari)" + (A.errs.length ? ": " + [...new Set(A.errs)].slice(0, 3).join(" | ") : ""));
+  await A.c.close();
+
+  /* ---------- the Home Screen app ---------- */
+  const B = await phonePage(390, 844, {app:true, wait:5000});
+  check(await B.p.evaluate(() => ["phone", "ios", "ios-app"].every(c => document.documentElement.classList.contains(c)) && IOS_APP), "phone: from the Home Screen it is phone ios ios-app");
+  await B.c.close();
+  /* ---------- the right theme from the first frame, before app.js loads ---------- */
+  { const c = await phoneCtx(390, 844), p = await c.newPage(); await mock(p); await p.route("**/app.js", r => r.abort());
+    await p.addInitScript(() => { localStorage.setItem("mwlab_settings", JSON.stringify({theme:"light"})); });
+    await p.goto(BASE); await p.waitForTimeout(300);
+    check(await p.evaluate(() => document.documentElement.dataset.theme === "light" && typeof settings === "undefined"), "phone: the light theme is set before app.js has loaded");
+    await c.close(); }
+  /* ---------- J2: the touch icon ---------- */
+  { const r = await fetch(BASE + "icons/apple-touch-icon.png"), b = Buffer.from(await r.arrayBuffer());
+    check(r.status === 200 && b.readUInt32BE(16) === 180 && b.readUInt32BE(20) === 180, "phone: icons/apple-touch-icon.png is served, 180 x 180"); }
+  /* ---------- 360 x 740 ---------- */
+  const S = await phonePage(360, 740, {wait:15000});
+  check(await S.p.evaluate(() => { const s = document.querySelector("#mkt span"); return s.textContent.length > 3 && s.scrollWidth <= s.clientWidth; }), "phone (360 px): the clock pill's text isn't cut");
+  await tap(S, '#tabbar [data-view="markets"]');
+  check(await S.p.evaluate(() => { const n = document.getElementById("subnav"); return n.getClientRects().length > 0 && n.scrollWidth <= n.clientWidth; }), "phone (360 px): the Markets switcher fits");
+  await S.c.close();
+  /* ---------- sideways, 844 x 390 ---------- */
+  const L = await phonePage(844, 390, {wait:10000});
+  check(await L.p.evaluate(() => { const r = document.getElementById("tabbar").getBoundingClientRect(); return wideCols() === 0 && Math.round(r.left) === 0 && Math.abs(r.width - 64) <= 2; }), "phone (sideways): one column and a 64 px rail on the left");
+  await L.c.close();
+}
+/* ===== PHONE HARNESS END ===== */
 
 await browser.close(); server.close();
 console.log(fail.length ? `\n${fail.length} check(s) failed` : "\nAll browser checks passed");
