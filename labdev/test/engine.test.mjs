@@ -818,3 +818,10 @@ test("the What's new card matches the version (major.minor)", async () => {
   const [maj, min] = E.VERSION.split(".");
   assert.equal(`${m[1]}.${m[2]}`, `${maj}.${min}`);
 });
+
+// 7.0 (J17): a setup made from a backup "with my data keys" no longer keeps the keys inside the saved setup
+test("migrate drops the backup envelope (_keys, _settings) and keeps unknown fields", () => {
+  const c = E.migrate({holdings:[], watch:[], _keys:{key:"test-key"}, _settings:{theme:"light"}, zz:1});
+  assert.equal(c._keys, undefined); assert.equal(c._settings, undefined);
+  assert.equal(c.zz, 1, "an unknown field is still kept");
+});

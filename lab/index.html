@@ -1015,6 +1015,13 @@ table.sc tr.sub td{color:var(--muted);font-size:10.5px}
 .idx .c .er{margin-left:4px}
 .toolbar .secref{min-width:26px;text-align:center}
 .toolbar .secref[disabled]{opacity:.5;cursor:default}
+/* 7.0: the iPhone cards (the install card, a setup link opened in Safari); they only ever show on an iPhone */
+.ph-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+#iosHint .ios-steps{margin:8px 0 0;padding-left:20px} #iosHint .ios-steps li{margin:3px 0}
+/* 7.0: Settings → iPhone widget (J19) shows only on an iPhone or iPad */
+html:not(.ios) #tabs [data-tab="widget"]{display:none}
+.wg-steps{margin:0 0 14px;padding-left:22px} .wg-steps li{margin:0 0 12px;line-height:1.5} .wg-steps li .btn{margin:2px 0}
+.wg-par{grid-template-columns:auto minmax(0,1fr)} .wg-par code{white-space:nowrap}
 /* ============ phone (7.0) ============
    Everything below hangs off html.phone (a touch screen with no mouse, set once by boot.js) or html.ios / html.ios-app,
    so the desktop app, the tray window and any browser with a mouse never see it. */
@@ -1140,6 +1147,8 @@ html.phone :is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,
 html.phone :is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,#mkt,#chRange button,#chLeg button,label.sw)::after{content:"";position:absolute;inset:var(--slop,-10px)}
 html.phone .nw-tk,html.phone #chRange button{--slop:-12px -2px}
 html.phone #chLeg{gap:8px} html.phone #chLeg button{font-size:12px;padding:6px 10px;--slop:-4px}   /* the legend wraps: half its 8 px gap each way, so two chips' areas never overlap */
+/* J14: back on screen with old prices: they are dimmed, with "Updating…", until fresh ones arrive (about a second) */
+html.phone body.stale :is(.num,.pill){opacity:.55;transition:opacity .2s} html.phone #since.upd{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -1185,9 +1194,15 @@ html.phone #chLeg{gap:8px} html.phone #chLeg button{font-size:12px;padding:6px 1
   <div id="whatsnew" class="callout"></div>
   <div id="paused"></div>
   <div id="storeFull"></div>
+  <div id="iosHint" class="callout hide"></div>
   <div id="since" title="Click to clear"></div>
   <div id="banner" role="alert"></div>
   <div id="blind" class="callout" role="alert"></div>
+
+  <div id="widgetNote" class="callout hide">
+    <b>Opened from a widget</b>
+    iOS opens widget links in Safari, which keeps its own data, apart from MW Beta on your Home Screen. Set this copy up once (Settings → Backup → Paste), or set the widget's tap to none.
+  </div>
 
   <div id="needKey" class="callout hide">
     <b>Welcome. One step to start.</b>
@@ -1259,7 +1274,7 @@ html.phone #chLeg{gap:8px} html.phone #chLeg button{font-size:12px;padding:6px 1
 </nav>
 
 <div id="sheet" class="hide" role="dialog" aria-label="Settings">
-  <div class="sh-h"><b>Settings</b><span class="muted" style="font-size:11px">Saved on this PC only</span><button class="tb-btn" id="shClose" title="Close (Esc)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  <div class="sh-h"><b>Settings</b><span class="muted" style="font-size:11px" id="shWhere">Saved on this PC only</span><button class="tb-btn" id="shClose" title="Close (Esc)"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
   <div class="tabs" id="tabs">
     <button data-tab="general" class="on">General</button>
     <button data-tab="holdings">Holdings</button>
@@ -1270,6 +1285,7 @@ html.phone #chLeg{gap:8px} html.phone #chLeg button{font-size:12px;padding:6px 1
     <button data-tab="markets">Markets</button>
     <button data-tab="layout">Layout</button>
     <button data-tab="backup">Backup</button>
+    <button data-tab="widget">iPhone widget</button>
     <button data-tab="diag">Diagnostics</button>
   </div>
   <div class="sh-b" id="shBody"></div>

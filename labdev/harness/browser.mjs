@@ -2005,6 +2005,92 @@ The change in total nonfarm payroll employment for September was revised down by
   await ctxE.close();
 }
 
+/* ===== LANES D AND E ON THE DESKTOP (7.0): the few changes that reach the desktop on purpose (J16 to J19) ===== */
+{
+  console.log("\nLanes D and E on the desktop (7.0)");
+  const ALLSYM = [...new Set([...fs.readFileSync(path.join(ROOT, "lab/app.js"), "utf8").matchAll(/\{sym:"([A-Z]+)"/g)].map(m => m[1]).concat(["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]))];   // every ticker these pages can show
+  const deskPage = async (o = {}) => {
+    const c = await browser.newContext({viewport:{width:420, height:900}, timezoneId:"America/Chicago"}), p = await c.newPage(); await mock(p);
+    const errs = []; p.on("pageerror", e => errs.push(e.message));
+    await p.addInitScript(([cfg, st]) => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
+      localStorage.setItem("mwlab_settings", JSON.stringify(st)); localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0")); localStorage.setItem("mwlab_cfg", JSON.stringify(cfg)); },
+      [o.cfg || {holdings:[{sym:"AAA", shares:10, acct:"Taxable"}], fixed:[], watch:[{sym:"AAA", levels:[90], dayDrop:3}, {sym:"BBB", levels:[], dayDrop:3}]}, Object.assign({key:"test", refresh:30}, o.settings || {})]);
+    let t = Date.parse("2026-11-05T15:30:00Z"); simNow = t; Object.keys(px).forEach(k => delete px[k]);
+    await p.clock.install({time:t}); if (o.paused) await p.clock.pauseAt(t);   // paused: only adv() moves the clock (two pages in lockstep)
+    const adv = async (ms, step = 1000) => { for (let i = 0; i < ms; i += step) { t += step; simNow = t; await p.clock.runFor(step); await p.waitForTimeout(25); } };
+    if (o.before) await o.before(p);
+    await p.goto(BASE + (o.hash || "")); await adv(o.wait || 8000);
+    return {c, p, adv, errs, now:() => t};
+  };
+  /* J16: after a Finnhub 429 the refresh stretches ×1.5 and eases back over about 10 minutes */
+  { let n429 = 0; const D = await deskPage({before:p => p.route(/https:\/\/finnhub\.io\/api\/v1\/quote.*/, r => n429++ === 0 ? r.fulfill({status:429, json:{error:"API limit reached"}}) : r.fallback())}), p = D.p;
+    const base = await p.evaluate(() => Math.round(refreshMs() / share.k));
+    check(await p.evaluate(b => share.k === 1.5 && refreshMs() === Math.round(b * 1.5), base), "desktop: one Finnhub 429 stretches the refresh ×1.5 (another MW may be using the key)");
+    await D.adv(11 * 60e3, 5000);
+    check(await p.evaluate(() => share.k === 1 && !document.getElementById("err").textContent), "desktop: after 11 clean minutes the refresh is back to normal");
+    await D.c.close(); }
+  /* J16: the PC and the phone in lockstep on one key (Finnhub's 60 a minute, counted across both) */
+  { const calls = [], hits = []; let simT = Date.parse("2026-11-05T15:30:00Z");
+    const shared = route => { const now = simT; while (calls.length && now - calls[0] >= 60e3) calls.shift();
+      if (calls.length >= 60){ hits.push(now); return route.fulfill({status:429, json:{error:"API limit reached"}}); } calls.push(now); return route.fallback(); };
+    const metricsSeed = p => p.addInitScript(([syms, day]) => { if (sessionStorage.getItem("met")) return; sessionStorage.setItem("met", "1");
+      localStorage.setItem("mwlab_metrics", JSON.stringify(Object.fromEntries(syms.map(s => [s, {date:day, hi:null, lo:null, r:{}, beta:null, mv:2, f:{}}])))); }, [ALLSYM, "2026-11-05"]);
+    const Dk = await deskPage({wait:1000, paused:true, before:async p => { await p.route(/https:\/\/finnhub\.io\/.*/, shared); await metricsSeed(p); }});
+    for (let i = 0; i < 120; i++){ simT += 1000; await Dk.adv(1000); }   // the PC has run for 2 minutes when the phone opens
+    const ph = await browser.newContext({viewport:{width:390, height:844}, deviceScaleFactor:3, isMobile:true, hasTouch:true, timezoneId:"America/Chicago",
+      userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"});
+    const pp = await ph.newPage(); await mock(pp); await metricsSeed(pp); await pp.route(/https:\/\/finnhub\.io\/.*/, shared);
+    await pp.route(/https:\/\/data\.alpaca\.markets\/.*/, route => { const u = new URL(route.request().url()), day = new Date(simT).toISOString().slice(0, 10), out = {};
+      if (!u.pathname.includes("/stocks/snapshots")) return route.fulfill({json:{news:[]}});
+      (u.searchParams.get("symbols") || "").split(",").forEach(s => { const c = priceOf(s), pc = pcOf(s); out[s] = {latestTrade:{t:new Date(simT - 1500).toISOString(), p:c, s:100}, dailyBar:{t:day + "T04:00:00Z", o:pc, h:Math.max(pc, c), l:Math.min(pc, c), c, v:1e5}, prevDailyBar:{t:"2026-11-04T04:00:00Z", o:pc, h:pc, l:pc, c:pc, v:1e5}}; });
+      return route.fulfill({json:out}); });
+    await pp.addInitScript(() => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1");
+      localStorage.setItem("mwlab_settings", JSON.stringify({key:"test", alpKey:"test-key-id", alpSec:"test-secret", refresh:30, planInit:1, radarInit:1, pulse63:1}));
+      localStorage.setItem("mwlab_seenVer", JSON.stringify("99.0.0"));
+      localStorage.setItem("mwlab_cfg", JSON.stringify({holdings:[{sym:"AAA", shares:10, acct:"Taxable"}], fixed:[], watch:["AAA","BBB","CCC","DDD","EEE","FFF"].map(sym => ({sym, levels:[], dayDrop:5}))})); });
+    await pp.clock.install({time:simT}); await pp.clock.pauseAt(simT); await pp.goto(BASE);
+    const h0 = hits.length;
+    for (let i = 0; i < 600; i++){ simT += 1000; simNow = simT; await Dk.p.clock.runFor(1000); await pp.clock.runFor(1000); await Dk.p.waitForTimeout(12); await pp.waitForTimeout(12); }
+    const err = await Dk.p.evaluate(() => document.getElementById("err").textContent);
+    // a 429 stops the rest of that MW's refresh, but calls already on their way (up to 6) get one too: count the times the limit was hit
+    const hit = hits.slice(h0), times = hit.filter((t, i) => !i || t - hit[i - 1] > 5e3).length;
+    check(times < 5 && !err, `desktop and phone on one key for 10 minutes: the limit was hit ${times} time(s) (${hit.length} answers), under 5, and the PC shows no error${err ? " (" + err + ")" : ""}`);
+    await ph.close(); await Dk.c.close(); }
+  /* J17: a setup link no longer stores data keys inside the saved setup */
+  { const code = Buffer.from(JSON.stringify({holdings:[{sym:"CCC", shares:2}], watch:[{sym:"CCC", levels:[]}], _keys:{key:"test-key"}, _settings:{theme:"light"}})).toString("base64");
+    const D = await deskPage({before:p => p.on("dialog", d => d.accept())}), p = D.p;
+    check(await p.evaluate(() => document.getElementById("shWhere").textContent === "Saved on this PC only"), "desktop: Settings still says \"Saved on this PC only\"");
+    await p.goto(BASE + "#setup=" + code); await p.reload(); await D.adv(4000);
+    check(await p.evaluate(() => cfg.holdings[0].sym === "CCC" && JSON.parse(localStorage.getItem("mwlab_cfg"))._keys === undefined && settings.key === "test" && settings.theme !== "light"), "desktop: a setup link with data keys applies the setup, but stores no keys inside it");
+    await p.evaluate(() => openSheet("backup"));
+    check(!/test-key/.test(await p.locator("#bTxt").inputValue()) && !(await p.evaluate(() => localStorage.getItem("mwlab_cfgHist") || "")).includes("test-key"), "desktop: a plain backup and the History don't carry the keys");
+    check(await p.evaluate(() => !document.getElementById("bPaste") && !/Deleting the/.test(document.getElementById("shBody").innerText)), "desktop: Backup has no phone Paste button or icon warning");
+    await p.evaluate(() => closeSheet());
+    // the one-time clean-up of a setup saved with keys inside it (by 6.6 or earlier)
+    await p.evaluate(() => { const c = JSON.parse(localStorage.getItem("mwlab_cfg")); c._keys = {key:"test-key"}; localStorage.setItem("mwlab_cfg", JSON.stringify(c));
+      localStorage.setItem("mwlab_cfgHist", JSON.stringify([{t:Date.now(), why:"old", cfg:JSON.stringify(Object.assign({}, c, {_settings:{theme:"light"}}))}])); });
+    await p.reload(); await D.adv(3000);
+    check(await p.evaluate(() => !/test-key|_settings/.test(localStorage.getItem("mwlab_cfg") + localStorage.getItem("mwlab_cfgHist"))), "desktop: keys saved inside an older setup (and its History) are removed once");
+    // J19: the iPhone widget tab never shows on a PC
+    check(await p.evaluate(() => { openSheet("general"); const b = document.querySelector('#tabs [data-tab="widget"]'), hidden = !b.getClientRects().length; closeSheet(); return hidden; }), "desktop: no iPhone widget tab in Settings");
+    check(await p.evaluate(() => { openSheet("general"); const t = document.getElementById("shBody").innerText; closeSheet(); return /Stored on this PC/.test(t) && /^Match (Windows|system)$/.test(document.getElementById("sTheme").options[0].text) && !/this iPhone|Tap the/.test(t); }), "desktop: the wording stays \"this PC\" and \"Click\"");
+    check(!D.errs.length, "desktop: no page errors (setup link)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
+    await D.c.close(); }
+  /* J18: a #t=SYM link opens that ticker's chart in any browser */
+  { const D = await deskPage({hash:"#t=aaa", wait:4000}), p = D.p;
+    check(await p.evaluate(() => !document.getElementById("chart").classList.contains("hide") && document.getElementById("chSym").textContent.trim().startsWith("AAA") && location.hash === ""), "desktop: a #t=AAA link opens AAA's chart and clears the address");
+    await p.evaluate(() => closeChart()); await D.adv(500, 100);
+    await p.evaluate(() => { location.hash = "#t=BBB"; }); await D.adv(2000, 200);
+    check(await p.evaluate(() => !document.getElementById("chart").classList.contains("hide") && document.getElementById("chSym").textContent.trim().startsWith("BBB")), "desktop: on an open page, #t=BBB opens BBB's chart");
+    await p.evaluate(() => closeChart()); await D.adv(500, 100);
+    for (const h of ["#t=%3Cb%3E", "#t=ABCDEFGHIJK"]){
+      await p.goto(BASE + h); await p.reload(); await D.adv(3000);
+      check(await p.evaluate(() => document.getElementById("chart").classList.contains("hide")), `desktop: ${h} opens nothing`);
+    }
+    check(!D.errs.length, "desktop: no page errors (#t= links)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
+    await D.c.close(); }
+}
+
 /* ===== PHONE HARNESS (7.0) BEGIN: iPhone contexts (Safari, the Home Screen app, 360 x 740, sideways). J1 to J13 here;
    Lanes D and E and J21 add their checks below. Every context above is a desktop one. ===== */
 {
@@ -2021,15 +2107,29 @@ The change in total nonfarm payroll employment for September was revised down by
     const errs = []; p.on("pageerror", e => errs.push(e.message));
     await p.addInitScript(([cfg, st, seen]) => { if (sessionStorage.getItem("seeded")) return; sessionStorage.setItem("seeded", "1"); localStorage.clear();
       localStorage.setItem("mwlab_settings", JSON.stringify(st)); localStorage.setItem("mwlab_seenVer", JSON.stringify(seen)); localStorage.setItem("mwlab_cfg", JSON.stringify(cfg)); },
-      [o.cfg || PCFG, Object.assign({key:"test", tdKey:"test", refresh:30}, FACTORY, o.settings || {}), o.seen || "99.0.0"]);
-    let t = Date.parse("2026-11-05T15:30:00Z"); simNow = t; Object.keys(px).forEach(k => delete px[k]);
+      [o.cfg || PCFG, Object.assign({key:"test", tdKey:"test", refresh:30}, FACTORY, o.alp ? {alpKey:"test-key-id", alpSec:"test-secret"} : {}, o.settings || {}), o.seen || "99.0.0"]);
+    let t = Date.parse(o.at || "2026-11-05T15:30:00Z"); simNow = t; Object.keys(px).forEach(k => delete px[k]);
     await p.clock.install({time:t});
     const adv = async (ms, step = 1000) => { for (let i = 0; i < ms; i += step) { t += step; simNow = t; await p.clock.runFor(step); await p.waitForTimeout(25); } };
     const settle = async (ms = 600) => { await adv(ms, 100); await p.waitForTimeout(250); };   // also lets a smooth scroll finish
+    const jump = async ms => { t += ms; simNow = t; await p.clock.fastForward(ms); };   // fires overdue timers once, as iOS does when it unfreezes a page
+    if (o.alp) await alpRoute(p, () => t);
     if (o.before) await o.before(p);
-    await p.goto(BASE); await adv(o.wait || 20000);
-    return {c, p, adv, settle, errs};
+    await p.goto(BASE + (o.hash || "")); await adv(o.wait || 20000);
+    return {c, p, adv, settle, jump, errs, now:() => t};
   };
+  /* Alpaca's snapshots for a phone page (fast prices): every symbol it is asked for, at the synthetic market's price */
+  const alpRoute = (p, now) => p.route(/https:\/\/data\.alpaca\.markets\/.*/, route => {
+    const u = new URL(route.request().url()), t = now(), day = new Date(t).toISOString().slice(0, 10), out = {};
+    if (!u.pathname.includes("/stocks/snapshots")) return route.fulfill({json:u.pathname.includes("/news") ? {news:[]} : {}});
+    (u.searchParams.get("symbols") || "").split(",").forEach(s => { const c = priceOf(s), pc = pcOf(s);
+      out[s] = {latestTrade:{t:new Date(t - 1500).toISOString(), p:c, s:100}, dailyBar:{t:day + "T04:00:00Z", o:pc, h:Math.max(pc, c), l:Math.min(pc, c), c, v:1e5}, prevDailyBar:{t:"2026-11-04T04:00:00Z", o:pc, h:pc, l:pc, c:pc, v:1e5}}; });
+    return route.fulfill({json:out}); });
+  /* iOS hides and shows a page; Chromium's own visibility can't be switched, so document.hidden is set by hand */
+  const setHidden = (p, h) => p.evaluate(h => { for (const [k, v] of [["hidden", h], ["visibilityState", h ? "hidden" : "visible"]]) Object.defineProperty(document, k, {configurable:true, get:() => v}); document.dispatchEvent(new Event("visibilitychange")); }, h);
+  const quotesNow = () => Object.values(quoteCalls).reduce((a, b) => a + b, 0);
+  const clip = p => p.evaluate(() => { window.__clip = []; Object.defineProperty(navigator, "clipboard", {configurable:true, value:{writeText:t => { window.__clip.push(t); return Promise.resolve(); }, readText:() => Promise.resolve(window.__clipIn || "")}}); });
+  const noTemplate = (p, tabs) => p.evaluate(tabs => tabs.filter(t => { openSheet(t); const bad = /\$\{/.test(document.getElementById("shBody").innerText); closeSheet(); return bad; }), tabs);
   const vis = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden"; }, sel);
   const tap = async (P, sel) => { await P.p.locator(sel).first().tap(); await P.settle(); };
 
@@ -2124,7 +2224,7 @@ The change in total nonfarm payroll employment for September was revised down by
     document.querySelectorAll(":is(.x,.eye,.nw-go,.radar-add,.nw-tk,[data-jump],.rk-h,.sec-t,.pl-hd,#mkt,#chRange button,#chLeg button,label.sw)").forEach(t => {
       const r = t.getBoundingClientRect(); if (!r.width || !t.getClientRects().length) return;
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2, a = getComputedStyle(t, "::after"), px = v => -parseFloat(v) || 0;
-      const bar = document.elementFromPoint(cx, cy), under = bar && bar.closest("#titlebar,#tabbar,#subnav"); if (under && !under.contains(t)) return;   // scrolled under a bar: it can't be tapped
+      const bar = document.elementFromPoint(cx, cy), under = bar && bar.closest("#titlebar,#tabbar,#subnav,#chart,#sheet,#map"); if (under && !under.contains(t)) return;   // scrolled under a bar, or under an open sheet: it can't be tapped
       const area = {l:r.left - px(a.left), r:r.right + px(a.right), t:r.top - px(a.top), b:r.bottom + px(a.bottom)};   // the target's own tap area
       for (const x of [cx - 21, r.left + 1, cx, r.right - 1, cx + 21]) for (const y of [cy - 21, cy, cy + 21]){ if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || x < area.l || x > area.r || y < area.t || y > area.b) continue;
         const h = document.elementFromPoint(x, y); if (!h || t === h || t.contains(h) || h.contains(t)) continue;
@@ -2190,6 +2290,124 @@ The change in total nonfarm payroll employment for September was revised down by
   await L.p.evaluate(() => openChart("AAA")); await L.settle(2500);
   check(await L.p.evaluate(() => document.getElementById("chBox").getBoundingClientRect().height >= 270), "phone (sideways): the chart fills the screen");
   await L.c.close();
+  /* ---------- Lane D, J14: coming back after 45 minutes (the Home Screen app, 10:30 ET) ---------- */
+  { const R = await phonePage(390, 844, {app:true}), p = R.p;
+    await R.adv(70000);
+    const diag0 = await p.evaluate(() => (JSON.parse(localStorage.getItem("mwlab_diag") || "[]")).length);
+    await setHidden(p, true);
+    px.JJJ = +(lvJ * 0.99).toFixed(2);   // the price alert is reached while MW sleeps
+    const slow = async route => { await new Promise(r => setTimeout(r, 1500)); route.fallback(); };
+    await p.route(/https:\/\/finnhub\.io\/api\/v1\/quote.*/, slow);
+    const q0 = quotesNow(); let sweep = 0; const count = rq => { if (/finnhub\.io\/api\/v1\/quote/.test(rq.url())) sweep++; }; p.on("request", count);
+    await R.jump(45 * 60e3);
+    await setHidden(p, false);
+    check(await p.evaluate(() => document.body.classList.contains("stale") && /Updating… prices are from/.test(document.getElementById("since").textContent)), "phone: back after 45 minutes, the old prices are dimmed with \"Updating… prices are from …\"");
+    for (let i = 0; i < 30 && await p.evaluate(() => document.body.classList.contains("stale")); i++){ await p.waitForTimeout(500); await R.adv(200, 200); }
+    check(await p.evaluate(() => !document.body.classList.contains("stale") && /^Since /.test(document.getElementById("since").textContent)), "phone: once fresh prices are in, the dimming goes and \"Since …\" shows");
+    await R.adv(12000, 1000); p.off("request", count); await p.unroute(/https:\/\/finnhub\.io\/api\/v1\/quote.*/, slow);
+    const all = await p.evaluate(() => allSyms().length);
+    check(sweep > 0 && sweep <= all, `phone: one refresh on return, not two (${sweep} Finnhub quotes in 20 s, at most ${all})`);
+    check(await p.evaluate(n => !(JSON.parse(localStorage.getItem("mwlab_diag") || "[]")).slice(n).some(l => /back online.*\(wake\)$/.test(l)), diag0), "phone: the 30-second beat doesn't start a second recovery (no \"back online … (wake)\")");
+    check(await p.evaluate(() => { const f = firedToday(), L = JSON.parse(localStorage.getItem("mwlab_ntLog") || "[]");
+      return document.getElementById("banner").classList.contains("show") && /noticed on return/.test(document.querySelector("#log-body > div").textContent) && f.log[0].ret === 1 && L[0] && L[0].held === true; }),
+      "phone: an alert noticed on return shows on the banner and in Today's alerts as \"noticed on return\", and its pop-up is held");
+    check(R.errs.length === 0, "phone: no page errors on return" + (R.errs.length ? ": " + R.errs.slice(0, 3).join(" | ") : ""));
+    await R.c.close(); }
+  /* a waiting update installs on return after the close, and waits during market hours */
+  for (const [at, want] of [["2026-11-05T22:30:00Z", true], ["2026-11-05T16:00:00Z", false]]){
+    const U = await phonePage(390, 844, {app:true, at, wait:15000}), p = U.p;
+    await setHidden(p, true);
+    await p.route(/\/lab\/version\.json/, r => r.fulfill({json:{widget:"7.0.1"}}));
+    await U.jump(45 * 60e3); await setHidden(p, false);
+    const went = await p.waitForURL(/\?v=7\.0\.1/, {timeout:10000}).then(() => true, () => false);
+    check(went === want, want ? "phone: a waiting update installs when MW comes back after the close (17:30 ET)" : "phone: during market hours (11:00 ET) the update waits");
+    await U.c.close();
+  }
+  /* cold start: iOS ended MW in the background; "Since" comes from the stored snapshot */
+  { const look = {t:Date.parse("2026-11-05T14:50:00Z"), total:1, px:{AAA:pcOf("AAA") * 1.05}, alerts:0, day:"2026-11-05"};
+    const K = await phonePage(390, 844, {app:true, wait:15000, before:p => p.addInitScript(l => { if (!sessionStorage.getItem("look")){ sessionStorage.setItem("look", "1"); localStorage.setItem("mwlab_look", JSON.stringify(l)); } }, look)});
+    check(await K.p.evaluate(() => /^Since 8:50/.test(document.getElementById("since").textContent) && localStorage.getItem("mwlab_look") === "null"), "phone: after iOS ended MW, \"Since 8:50 AM\" shows from the stored snapshot, once");
+    await K.c.close(); }
+
+  /* ---------- Lane D, J15: the phone never sends ntfy or Healthchecks ---------- */
+  { const N = await phonePage(390, 844, {app:true, settings:{ntfy:"test-topic-x", hcUrl:"https://hc-ping.com/test-check"}}), p = N.p;
+    const n0 = sent.ntfy.length, h0 = sent.hc;
+    px.JJJ = +(lvJ * 0.99).toFixed(2); await N.adv(6 * 60e3, 2000);
+    check(await p.evaluate(() => firedToday().log.length > 0) && sent.ntfy.length === n0 && sent.hc === h0, "phone: an alert and 6 minutes of market hours send nothing to ntfy or Healthchecks");
+    await p.evaluate(() => openSheet("notif"));
+    const nt = await p.evaluate(() => document.getElementById("shBody").innerText);
+    check(/This iPhone receives MW alerts in the ntfy app/.test(nt) && /never sends/.test(nt) && /ring\/silent switch/.test(nt) && /Notification for price, red-day and drop alerts/.test(nt), "phone: Settings → Notifications says what an iPhone can do (ntfy receives, ring switch, Notification)");
+    check(/✓ Allowed|Allow notifications|Blocked/.test(nt) && !/Not supported/.test(nt), "phone: the Home Screen app offers to allow notifications");
+    await p.evaluate(() => closeSheet()); await N.c.close(); }
+
+  /* ---------- Lane D, J16: one Finnhub key, two MWs ---------- */
+  { const F = await phonePage(390, 844, {app:true, alp:true, wait:30000}), p = F.p;
+    await F.adv(90000, 1000);
+    let hi = 0; for (let i = 0; i < 25; i++){ await F.adv(10000, 1000); hi = Math.max(hi, await p.evaluate(() => health.total)); }
+    check(hi > 0 && hi <= 10, `phone with Alpaca: each refresh asks Finnhub for at most 10 symbols (largest: ${hi})`);
+    check(await p.evaluate(() => Object.keys(fhAt).length === allSyms().length), "phone with Alpaca: every symbol still gets a Finnhub quote in turn (close, high and low stay right)");
+    await tap(F, "#mkt");
+    check(await p.evaluate(() => /Sharing the key with your PC: 10 symbols a refresh, prices every 5 s from Alpaca/.test(document.getElementById("statusPop").innerText)), "phone: the data pop-up says it shares the key with the PC");
+    await p.evaluate(() => document.getElementById("statusPop").classList.add("hide"));
+    check(await p.evaluate(async () => { tdLedger = {date:etNow().date, n:98, by:{hist:98}}; return await tdCall("time_series?symbol=AAA&interval=1day&outputsize=1", "hist").then(() => "", e => e.message); }) === "Twelve Data budget: hist share used (98 of 98)", "phone: Twelve Data stops at 35% of each share (history 98 of 280)");
+    await F.c.close(); }
+  { const H = await phonePage(390, 844, {wait:20000}), p = H.p;   // no Alpaca: your own tickers, the market tiles on Markets or every 4th refresh
+    await H.adv(120000, 2000);
+    let homeOk = false;
+    for (let i = 0; i < 4 && !homeOk; i++){ await H.adv(30000, 2000); homeOk = await p.evaluate(() => { const mine = new Set([...mySyms(), settings.bench, "SPY", "QQQ", "DIA", "IWM"]); return tickSyms.n % 4 !== 1 && health.total === allSyms().filter(s => mine.has(s)).length && health.total < allSyms().length; }); }
+    check(homeOk, "phone without Alpaca: a refresh on Home asks only for your own tickers and the indexes");
+    await tap(H, '#tabbar [data-view="markets"]');
+    for (let i = 0, seen = 0, at0 = await p.evaluate(() => health.at); i < 40 && seen < 2; i++){ await H.adv(5000, 1000); const a = await p.evaluate(() => health.at); if (a !== at0){ seen++; at0 = a; } }   // a refresh that started on Markets
+    check(await p.evaluate(() => health.total === allSyms().length), "phone without Alpaca: on Markets a refresh asks for everything");
+    await H.c.close(); }
+
+  /* ---------- Lane D, J17: install, storage and moving the setup ---------- */
+  { const D = await phonePage(390, 844, {wait:8000, before:p => p.addInitScript(() => { delete window.Notification; })}), p = D.p;
+    check(await vis(p, "#iosHint") && /Put MW Beta on your Home Screen/.test(await p.locator("#iosHint").innerText()), "phone (Safari): a card offers to put MW Beta on the Home Screen");
+    await tap(D, '#iosHint [data-act="ioshow"]');
+    check(/Add to Home Screen/.test(await p.locator("#iosHint").innerText()), "phone (Safari): How shows the three steps");
+    check(await p.evaluate(() => document.getElementById("shWhere").textContent === "Saved in Safari on this iPhone only"), "phone (Safari): Settings says \"Saved in Safari on this iPhone only\"");
+    await p.evaluate(() => openSheet("notif"));
+    check(await p.evaluate(() => { const t = document.getElementById("shBody").innerText; return /Add to Home Screen/.test(t) && !/Not supported/.test(t); }), "phone (Safari): Notifications explains the Home Screen app instead of \"Not supported\"");
+    await p.evaluate(() => closeSheet());
+    await tap(D, '#iosHint [data-act="iosno"]');
+    await p.reload(); await D.adv(5000);
+    check(!(await vis(p, "#iosHint")), "phone (Safari): after Not now the card stays away on reload");
+    const cfg0 = await p.evaluate(() => localStorage.getItem("mwlab_cfg"));
+    const code = Buffer.from(JSON.stringify({holdings:[{sym:"KKK", shares:1}], watch:[{sym:"KKK", levels:[]}]})).toString("base64");
+    await p.goto(BASE + "#setup=" + code); await p.reload(); await D.adv(5000);
+    check(await p.evaluate(c0 => localStorage.getItem("mwlab_cfg") === c0 && /This setup link opened in Safari/.test(document.getElementById("update").innerText) && document.getElementById("update").classList.contains("show"), cfg0), "phone (Safari): a setup link changes nothing and offers to copy it to the Home Screen app");
+    await clip(p); await tap(D, '#update [data-upd="setupcopy"]');
+    check(await p.evaluate(c => window.__clip[0] === location.origin + location.pathname + "#setup=" + c, code), "phone (Safari): Copy the setup code copies the link");
+    p.once("dialog", d => d.accept()); await tap(D, '#update [data-upd="setuphere"]');
+    check(await p.evaluate(() => cfg.holdings.length === 1 && cfg.holdings[0].sym === "KKK" && !document.getElementById("update").classList.contains("show")), "phone (Safari): Use it here in Safari applies it");
+    // J18: a widget link in Safari's copy with no setup explains itself
+    await p.evaluate(() => { settings.key = ""; saveSettings(); }); await p.goto(BASE + "?w=1#t=AAA"); await D.adv(3000);
+    check(await vis(p, "#widgetNote") && !(await vis(p, "#chart:not(.hide)")), "phone (Safari, no key): a widget's #t=AAA link explains Safari's separate copy instead of a chart");
+    check(D.errs.length === 0, "phone: no page errors (Safari, Lanes D and E)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
+    await D.c.close(); }
+  { const G = await phonePage(390, 844, {app:true, wait:8000}), p = G.p;
+    check(!(await vis(p, "#iosHint")) && await p.evaluate(() => document.getElementById("shWhere").textContent === "Saved in this Home Screen app only"), "phone (Home Screen app): no install card, and \"Saved in this Home Screen app only\"");
+    const code = Buffer.from(JSON.stringify({holdings:[{sym:"KKK", shares:1}], watch:[{sym:"KKK", levels:[]}]})).toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
+    await clip(p); await p.evaluate(c => { window.__clipIn = "https://example.com/lab/#setup=" + c; openSheet("backup"); }, code); await G.settle(200);
+    check(/Deleting the MW Beta icon deletes everything saved in it/.test(await p.locator("#shBody").innerText()), "phone (Home Screen app): Backup warns that deleting the icon deletes everything");
+    await tap(G, "#bPaste");
+    check(await p.evaluate(() => { try{ return JSON.parse(document.getElementById("bTxt").value).holdings[0].sym === "KKK" && !document.getElementById("bRestore").disabled; }catch(e){ return false; } }), "phone (Home Screen app): Backup → Paste turns a setup link into a backup, ready to Restore");
+    await p.evaluate(() => showTab("diag")); await G.settle(200);
+    check(await p.evaluate(() => /iPhone · Home Screen app · iOS 18\.6 \(as Safari reports it\)/.test(document.getElementById("shBody").innerText) && !!document.getElementById("dRestart")), "phone (Home Screen app): Diagnostics starts with the device and offers Restart MW Beta");
+    // J19: the iPhone widget tab
+    await p.evaluate(() => showTab("widget")); await G.settle(1500);
+    check(await vis(p, '#tabs [data-tab="widget"]') && /Copy my setup code/.test(await p.locator("#shBody").innerText()), "phone: Settings has an iPhone widget tab with the four steps");
+    await tap(G, "#wgCode");
+    check(await p.evaluate(() => /^MWW1\.[A-Za-z0-9_-]+$/.test(window.__clip[0] || "")), "phone: Copy my setup code copies an MWW1. code");
+    check(await p.evaluate(() => { const c = window.__clip[0], j = JSON.parse(decodeURIComponent(escape(atob(c.slice(5).replace(/-/g, "+").replace(/_/g, "/"))))); return j.k === "test" && !JSON.stringify(j).includes("shares") && document.getElementById("wgSum").textContent.includes(E.hash8(JSON.stringify(j)).slice(0, 8)); }), "phone: the code holds the key and tickers, no share counts, and its fingerprint shows on the tab");
+    await tap(G, "#wgScript");
+    check(await p.evaluate(() => /^\/\/ Variables used by Scriptable/.test(window.__clip[1] || "") && /MWW_VERSION/.test(window.__clip[1])), "phone: Copy the widget script copies lab/widgets/mw-widget.js");
+    check(!(await noTemplate(p, ["general", "notif", "backup", "diag", "widget", "news", "funds"])).length, "phone: no settings tab shows a raw ${…}");
+    await p.evaluate(() => closeSheet());
+    check(G.errs.length === 0, "phone: no page errors (the Home Screen app, Lanes D and E)" + (G.errs.length ? ": " + G.errs.slice(0, 3).join(" | ") : ""));
+    await G.c.close(); }
+
 }
 /* ===== PHONE HARNESS END ===== */
 

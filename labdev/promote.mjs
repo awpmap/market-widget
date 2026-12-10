@@ -24,6 +24,9 @@ write("version.json", read("version.json"));
 // third-party files used as-is (the chart library and its license)
 fs.mkdirSync(path.join(OUT, "vendor"), {recursive:true});
 for (const f of fs.readdirSync(path.join(LAB, "vendor"))) { fs.copyFileSync(path.join(LAB, "vendor", f), path.join(OUT, "vendor", f)); console.log("copied " + path.join(OUT, "vendor", f)); }
+// 7.0: the iPhone widget script (Scriptable) and its guide, as they are: the script holds no name or address of its own
+fs.mkdirSync(path.join(OUT, "widgets"), {recursive:true});
+for (const f of fs.readdirSync(path.join(LAB, "widgets"))) { fs.copyFileSync(path.join(LAB, "widgets", f), path.join(OUT, "widgets", f)); console.log("copied " + path.join(OUT, "widgets", f)); }
 
 let html = read("index.html");
 html = swap(html, "<title>MW Beta</title>", "<title>Market Widget</title>", "index.html");
