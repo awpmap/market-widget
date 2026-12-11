@@ -2849,7 +2849,7 @@ $("bRefresh").onclick = ()=>{ schedule(true); const s = session().s;
    tap on the bar's empty space goes back to the top. PHONE is never true in the desktop app, where the bar is the drag region. */
 $("bFind").onclick = () => palOpen();
 $("statusPop").addEventListener("click", e => { if (e.target.closest("[data-act=refreshnow]")){ $("bRefresh").onclick(); $("statusPop").classList.add("hide"); } });
-if (PHONE) $("titlebar").addEventListener("click", e => { if (!e.target.closest("button,a")) $("main").scrollTo({top:0, behavior:"smooth"}); });
+if (PHONE) $("titlebar").addEventListener("click", e => { if (!e.target.closest("button,a")) $("main").scrollTo({top:0, behavior:"instant"}); });   // a jump: main scrolls smoothly by CSS, and a smooth scroll can stop short
 $("bAlerts").onclick = ()=>{ markSeen(); settings.collapsed.log = false; settings.compact = false; saveSettings(); renderAll(); $("log-sec").scrollIntoView({behavior:"smooth", block:"start"}); };
 $("bSettings").onclick = ()=>{ closeMenu(); openSheet(settings.sheetTab || "general"); };
 $("bBrief").onclick = ()=>{ closeMenu(); copyBrief(false); };

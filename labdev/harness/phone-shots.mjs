@@ -117,7 +117,7 @@ for (const [name, w, h, kind] of DEV) {
     await tap('#tabbar [data-view="home"]');
   }
   for (const [k, fn] of [["6-settings", () => openSheet("general")], ["7-watchlist-settings", () => openSheet("alerts")], ["8-layout-settings", () => openSheet("layout")],
-    ["11-notifications", () => openSheet("notif")], ["12-backup", () => openSheet("backup")], ["13-diagnostics", () => openSheet("diag")], ...(phone ? [["14-iphone-widget", () => openSheet("widget")]] : [])]) {
+    ["11-notifications", () => openSheet("notif")], ["12-backup", () => openSheet("backup")], ["13-diagnostics", () => openSheet("diag")]]) {
     await page.evaluate(fn); await settle(600); await snap(k);
     await page.evaluate(() => closeSheet()); await settle(300);
   }

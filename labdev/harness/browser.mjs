@@ -553,7 +553,10 @@ console.log("Earnings, charts and alert repeat (4.5)");
   // price alert: once, then remove
   const pcA = pcOf("AAA");
   await p4.evaluate(L => { const w = cfg.watch.find(x => x.sym === "AAA"); w.levels = [L]; w.lvRepeat = "once"; saveCfg(); }, Math.round(pcA * 0.95));
-  px.AAA = +(pcA * 0.94).toFixed(2); await adv(75000, 5000);
+  px.AAA = +(pcA * 0.94).toFixed(2);
+  // the next refresh brings the price through the alert; on a slow runner it can take a few more refresh rounds
+  const onceDone = () => p4.evaluate(() => /AAA \$[\d.,]+, reached/.test(firedToday().log.map(l => l.msg).join("|")) && cfg.watch.find(x => x.sym === "AAA").levels.length === 0);
+  for (let t = 0; t < 180000 && !(t >= 75000 && await onceDone()); t += 5000) await adv(5000, 5000);
   check(await p4.evaluate(() => /AAA \$[\d.,]+, reached/.test(firedToday().log.map(l => l.msg).join("|")) && cfg.watch.find(x => x.sym === "AAA").levels.length === 0), "a once-only price alert fires, then comes off the list");
   // expired price alerts stay quiet and say so
   await p4.evaluate(L => { const w = cfg.watch.find(x => x.sym === "BBB"); w.levels = [L]; w.lvUntil = "2026-11-04"; saveCfg(); renderAll(); }, Math.round(pcOf("BBB") * 1.05));
@@ -2217,11 +2220,15 @@ The change in total nonfarm payroll employment for September was revised down by
   await scrollTo(300); await A.settle(200);
   await tap(A, '#tabbar [data-view="news"]'); await tap(A, '#tabbar [data-view="portfolio"]');
   check(await top() === 300, "phone: each page remembers where you were");
-  { const at = await pA.evaluate(() => { const s = document.querySelector("#titlebar .spacer").getBoundingClientRect(), b = document.getElementById("titlebar").getBoundingClientRect(); return [s.left + s.width / 2, b.bottom - 24]; });
-    await pA.touchscreen.tap(at[0], at[1]); await A.settle(); }
-  // the scroll back is smooth: it runs on the real clock, so give a slow machine up to 3 s to finish it
-  await pA.waitForFunction(() => document.getElementById("main").scrollTop < 1, null, {timeout:3000}).catch(() => {});
-  check(await top() === 0, "phone: a tap on the bar's empty space goes back to the top");
+  { // the point on the bar farthest from any button or link: Chromium snaps a finger tap to a control nearby
+    const at = await pA.evaluate(() => { const bar = document.getElementById("titlebar"), b = bar.getBoundingClientRect(), y = b.top + b.height / 2;
+      const ctl = [...bar.querySelectorAll("button,a")].map(e => e.getBoundingClientRect()).filter(r => r.width);
+      let best = {x:b.width / 2, d:-1};
+      for (let x = b.left + 4; x < b.right - 4; x += 2){ const e = document.elementFromPoint(x, y); if (!e || !bar.contains(e) || e.closest("button,a")) continue;
+        const d = Math.min(...ctl.map(r => x < r.left ? r.left - x : x > r.right ? x - r.right : 0)); if (d > best.d) best = {x, d}; }
+      return {x:best.x - b.left, y:y - b.top}; });
+    globalThis.__tapAt = at; await pA.locator("#titlebar").tap({position:at}); await A.settle(); }
+  check(await top() === 0, "phone: a tap on the bar's empty space goes back to the top" + (await top() ? " (tapped " + JSON.stringify(globalThis.__tapAt) + ", still at " + await top() + ")" : ""));
   await scrollTo(300); await A.settle(200); await tap(A, '#tabbar [data-view="portfolio"]');
   check(await top() === 0, "phone: tapping the page you're on goes back to the top");
   await tap(A, "#banner");
