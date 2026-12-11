@@ -86,7 +86,9 @@ jobs:
       - name: Copy lab/ to main (only the lab folder)
         shell: bash
         run: |
-          rsync -a --delete src/lab/ site/lab/
+          # -c: compare contents, not size and time (a fresh checkout gives every file the same time, so
+          # version.json going from 6.6.1 to 7.0.0, the same size, was skipped)
+          rsync -a -c --delete src/lab/ site/lab/
           cd site
           git add -A lab
           if git diff --cached --quiet; then echo "lab/ on main is already up to date."; exit 0; fi
