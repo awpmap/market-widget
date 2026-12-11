@@ -3,8 +3,8 @@
 // Offline shell, network first so updates always arrive (market data is never cached).
 // The old GitHub background checker (Web Push) is retired (R9): this worker has no push handler.
 const SCOPE = new URL(self.registration.scope).pathname, BETA = /\/lab\/$/.test(SCOPE);
-const PREFIX = BETA ? "mwlab-shell-" : "mw-shell-", CACHE = PREFIX + "6.6.1";
-const SHELL = ["./", "./index.html", "./app.js", "./map.js", "./pulse.js", "./radar.js", "./plan.js", "./engine.js", "./boot.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
+const PREFIX = BETA ? "mwlab-shell-" : "mw-shell-", CACHE = PREFIX + "7.0.0";
+const SHELL = ["./", "./index.html", "./app.js", "./map.js", "./pulse.js", "./radar.js", "./plan.js", "./engine.js", "./boot.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png", "./vendor/lightweight-charts-4.2.3.js", "./vendor/qrcode-generator-2.0.4.js", "./vendor/jsQR-1.4.0.js"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", e => {

@@ -236,7 +236,7 @@ css.textContent = `
 .pulse-k2,.pulse-cross .pulse-k{grid-template-columns:minmax(0,1fr) auto}
 .pulse-spk,.pulse-sp{display:none}
 .pulse-r{display:grid;grid-template-columns:minmax(0,1fr) 52px 48px 48px;gap:4px;align-items:center;width:100%;padding:5px 2px;text-align:left;border-radius:6px;font-size:12px}
-.pulse-r:hover,.pulse-x:hover{background:var(--surface-2)}
+@media (hover:hover){ .pulse-r:hover,.pulse-x:hover{background:var(--surface-2)} }
 .pulse-r:focus-visible,.pulse-x:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .pulse-r > .num{text-align:right}
 .pulse-n{display:flex;flex-direction:column;min-width:0}

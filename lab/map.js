@@ -301,7 +301,7 @@ function mapSummary(all, mode, dec){
   if (!n){ el.innerHTML = `<span class="muted">${mode === "ext" ? "No pre-market or after-hours trades yet. They start at 4 AM ET and run to 8 PM ET." : MAP.refBusy ? "Loading the longer time frames…" : c.per !== "1D" && !alpOn() ? `5D to 1Y need a free Alpaca key (Settings → General). MW's own history covers the funds you already track.` : "Waiting for prices…"}</span>`; return; }
   const tot = s.up + s.down + s.flat, word = mode === "ext" ? "since the close" : MAP_PER_WORD[c.per];
   el.innerHTML = `<span><b class="up">▲ ${s.up}</b> <b class="down">▼ ${s.down}</b>${s.flat ? ` <span class="muted">· ${s.flat} flat</span>` : ""}</span>
-    <span class="mp-br" title="${s.up} of ${tot} funds are up ${word}"><i style="width:${(s.up / Math.max(1, tot) * 100).toFixed(1)}%"></i></span>
+    <span class="mp-br" title="${s.up} of ${tot} funds are up ${word}"><i style="width:${(s.up / Math.max(1, tot) * 100).toFixed(1)}%"></i><i class="dn" style="width:${(s.down / Math.max(1, tot) * 100).toFixed(1)}%"></i></span>
     ${s.avg != null ? `<span title="Average of every regular (1x) fund on the map, weighted like the tiles">Avg <b class="${cls(s.avg)}">${fmtPct(s.avg, 2)}</b></span>` : ""}
     ${s.best ? `<button class="mp-bw" data-ms="${esc(s.best.sym)}" title="The best regular (1x) fund ${word}: ${esc(s.best.it.name)}">Best <b>${esc(s.best.it.crypto ? s.best.sym.split("/")[0] : s.best.sym)}</b> <b class="${cls(s.best.pct)}">${fmtPct(s.best.pct, dec)}</b></button>` : ""}
     ${s.worst ? `<button class="mp-bw" data-ms="${esc(s.worst.sym)}" title="The worst regular (1x) fund ${word}: ${esc(s.worst.it.name)}">Worst <b>${esc(s.worst.it.crypto ? s.worst.sym.split("/")[0] : s.worst.sym)}</b> <b class="${cls(s.worst.pct)}">${fmtPct(s.worst.pct, dec)}</b></button>` : ""}`;
@@ -374,6 +374,7 @@ function mapDetail(){
   root.addEventListener("change", e => { const p = e.target.closest("[data-mpp]"); if (!p) return;
     const h = Object.assign({}, mapCfg().hide); if (p.checked) delete h[p.dataset.mpp]; else h[p.dataset.mpp] = true;
     mapSet("hide", h); MAP.laidKey = ""; mapBar(); mapLayout(); mapPaint(); if (p.checked) mapTick(true); });
+  if (PHONE) $("mpFind").placeholder = "Find a fund";   // 7.0: no "/" key on a phone
   $("mpFind").addEventListener("input", e => { MAP.find = e.target.value; mapPaint(); });
   $("mpFind").addEventListener("keydown", e => {
     if (e.key === "Enter"){ const f = MAP.find.trim().toUpperCase(); const hit = MAP.all.find(i => i.sym === f) || MAP.all.find(i => i.sym.startsWith(f)) || MAP.all.find(i => i.name.toUpperCase().includes(f));
