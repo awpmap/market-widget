@@ -3293,9 +3293,11 @@ function showTab(tab){
   else if (tab==="backup"){
     B.innerHTML = `${IOS_APP ? `<p class="callout" style="margin-top:0">Deleting the ${esc(APP_NAME)} icon deletes everything saved in it. Download a backup now and then.</p>` : ""}
       <div class="field"><label>Back up or move your setup</label><p>Holdings, funds and cash, watchlist and alert rules. Keep this private: it's your portfolio.</p>
-        <label style="display:flex;gap:7px;align-items:center;font-weight:400;margin-top:6px"><input type="checkbox" id="bKeys"> Include my data keys and settings (to move to the desktop app or another PC)</label></div>
+        <label style="display:flex;gap:7px;align-items:center;font-weight:400;margin-top:6px"><input type="checkbox" id="bKeys"> Include my data keys and settings (to move to the desktop app, another PC or your phone)</label></div>
       <textarea class="code" id="bTxt" spellcheck="false">${esc(JSON.stringify(cfg))}</textarea>
-      <div style="display:flex;gap:8px;margin:8px 0 18px;flex-wrap:wrap"><button class="btn" id="bCopy">Copy</button>${PHONE ? `<button class="btn" id="bPaste">Paste</button>` : ""}<button class="btn" id="bDl">Download file</button></div>
+      <div style="display:flex;gap:8px;margin:8px 0 18px;flex-wrap:wrap"><button class="btn" id="bCopy">Copy</button>${PHONE ? `<button class="btn" id="bPaste">Paste</button>` : ""}<button class="btn" id="bDl">Download file</button><button class="btn" id="bQr">Show as QR code</button></div>
+      ${PHONE ? `<div class="field"><label>From your PC, by QR code</label><p>On the PC open Settings → Backup → Show as QR code, then tap Scan from my PC. The setup goes straight from the screen to this ${IOS ? "iPhone" : "phone"}'s camera: no email, no cloud.</p>
+        <button class="btn" id="bScan" style="margin-top:8px">Scan from my PC</button><p class="note">Scan here in MW, not with the Camera app: the code holds no link${IOS ? ", and Safari keeps its own copy of MW, apart from the Home Screen app" : ""}.</p></div>` : ""}
       <div class="field"><label>Restore</label><p>Paste a backup above or choose a backup file, then ${CLICK.toLowerCase()} Restore. This replaces your current list (the current one is kept in History below).</p></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="bPick">Choose a backup file…</button><input type="file" accept=".json,application/json" id="bFile" hidden><button class="btn primary" id="bRestore" disabled>Restore from the box above</button></div><div class="err" id="bErr"></div>
       <div class="field" style="margin-top:18px"><label>History</label><p>Earlier versions of your setup on ${HERE}, newest first. Restoring one keeps the current version here too.</p></div>
@@ -3318,6 +3320,8 @@ function showTab(tab){
     if ($("bPaste")) $("bPaste").onclick = async ()=>{ try{ let t = (await navigator.clipboard.readText()).trim(); const m = t.match(/#setup=([A-Za-z0-9+/=_-]+)/);
       if (m) t = decodeURIComponent(escape(atob(m[1].replace(/-/g,"+").replace(/_/g,"/")))); $("bTxt").value = t; $("bErr").textContent = ""; bCheck(); toast("Pasted. Check it, then tap Restore"); }
       catch(e){ toast("Long-press the box and choose Paste"); } };
+    $("bQr").onclick = () => qrShow();
+    if ($("bScan")) $("bScan").onclick = () => qsOpen();
     $("bCopy").onclick = async ()=>{ try{ await navigator.clipboard.writeText($("bTxt").value); toast("Copied"); }catch(e){ $("bTxt").select(); document.execCommand("copy"); toast("Copied"); } };
     $("bDl").onclick = ()=>{ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("bTxt").value], {type:"application/json"})); a.download = "mw-backup-" + etNow().date + ".json"; a.click(); };
     $("bRestore").onclick = ()=>{
@@ -3331,6 +3335,180 @@ function showTab(tab){
     };
   }
 }
+
+/* ---------- 7.0: move the setup from the PC to the phone by QR code ----------
+   The PC shows the Backup box as QR codes (Settings → Backup → Show as QR code); MW on the phone reads them with its own
+   camera (Scan from my PC) and puts the backup in the box, where Restore works as always. Nothing goes over the network:
+   the code holds no link, the two libraries sit in vendor/ and load on first use, and the log gets counts and lengths
+   only, never the text. Packing, framing and joining are in engine.js (E.qrPack, E.qrFrames, E.qrAdd, E.qrJoin). */
+const QR_LIBS = {gen:["vendor/qrcode-generator-2.0.4.js", "qrcode"], read:["vendor/jsQR-1.4.0.js", "jsQR"]};
+function loadVendor(k){
+  const [src, name] = QR_LIBS[k], P = loadVendor.p || (loadVendor.p = {});
+  if (typeof window[name] === "function") return Promise.resolve(window[name]);
+  return P[k] || (P[k] = new Promise((res, rej) => { const s = document.createElement("script"); s.src = src;
+    s.onload = () => typeof window[name] === "function" ? res(window[name]) : (P[k] = null, rej(new Error("the QR code library didn't start")));
+    s.onerror = () => { P[k] = null; rej(new Error("the QR code library didn't load")); }; document.head.appendChild(s); }));
+}
+const QR = {frames:[], i:0, timer:0, gen:null, auto:true};
+async function qrShow(){
+  const text = $("bTxt").value.trim();
+  if (!text){ toast("The box is empty: nothing to show"); return; }
+  try{ QR.gen = await loadVendor("gen"); }catch(e){ toast("Couldn't show the code: " + e.message); return; }
+  const packed = await E.qrPack(text);
+  QR.frames = E.qrFrames(packed); QR.i = 0;
+  $("qr").classList.remove("hide");
+  const many = QR.frames.length > 1;
+  $("qrNav").hidden = $("qrAutoL").hidden = !many;
+  $("qrAuto").checked = QR.auto; qrDraw(); qrAutoRun();
+  $("qrX").focus({preventScroll:true});
+  mwLog("info", `backup shown as a QR code: ${QR.frames.length} part(s), ${text.length} characters packed to ${packed.length}`);
+}
+/* the current part, as large as the window allows, in whole device pixels per module (sharp edges scan best) */
+function qrDraw(){
+  if ($("qr").classList.contains("hide") || !QR.frames.length) return;
+  const n = QR.frames.length, q = QR.gen(0, "M"); q.addData(QR.frames[QR.i], "Byte"); q.make();
+  const m = q.getModuleCount(), tot = m + 8, dpr = window.devicePixelRatio || 1, cv = $("qrCv"), box = $("qrBox"), win = document.querySelector("#qr .qrwin");
+  const rest = win.scrollHeight - box.offsetHeight, pad = PHONE ? 8 : 26;
+  const room = Math.max(120, Math.min(box.clientWidth, innerHeight - rest - pad, 600));
+  // whole device pixels per module when that fills at least 90% of the room; otherwise one more, scaled down to fit
+  let px = Math.max(1, Math.floor(room * dpr / tot)), css = tot * px / dpr;
+  if (css < room * 0.9){ px++; css = room; }
+  cv.width = cv.height = tot * px; cv.style.width = cv.style.height = Math.floor(css) + "px";
+  const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+  for (let r = 0; r < m; r++) for (let c = 0; c < m; c++) if (q.isDark(r, c)) g.fillRect((c + 4) * px, (r + 4) * px, px, px);
+  cv.dataset.part = QR.i + 1; cv.setAttribute("aria-label", n > 1 ? `QR code, part ${QR.i + 1} of ${n}` : "QR code");
+  $("qrPart").textContent = n > 1 ? `Part ${QR.i + 1} of ${n}` : "";
+}
+function qrAutoRun(){
+  clearInterval(QR.timer); QR.timer = 0;
+  if (QR.auto && QR.frames.length > 1) QR.timer = setInterval(() => { QR.i = (QR.i + 1) % QR.frames.length; qrDraw(); }, 1500);
+}
+function qrStep(d){ if (QR.frames.length < 2) return; QR.auto = false; $("qrAuto").checked = false; qrAutoRun(); QR.i = (QR.i + d + QR.frames.length) % QR.frames.length; qrDraw(); }
+function qrHide(){
+  clearInterval(QR.timer); QR.timer = 0; QR.frames = []; QR.i = 0;
+  const cv = $("qrCv"); cv.width = cv.height = 0; delete cv.dataset.part;   // the code doesn't linger on screen or in memory
+  $("qr").classList.add("hide");
+  const b = $("bQr"); if (b && !$("sheet").classList.contains("hide")) b.focus({preventScroll:true});
+}
+$("qrX").onclick = qrHide;
+$("qrPrev").onclick = () => qrStep(-1);
+$("qrNext").onclick = () => qrStep(1);
+$("qrAuto").onchange = e => { QR.auto = e.target.checked; qrAutoRun(); };
+$("qr").addEventListener("click", e => { if (e.target === $("qr")) qrHide(); });
+addEventListener("resize", () => { if (!$("qr").classList.contains("hide")) qrDraw(); });
+document.addEventListener("keydown", e => {   // ahead of the page's own keys while a QR window is open
+  if (!$("qr").classList.contains("hide")){
+    if (e.key === "Escape"){ e.preventDefault(); e.stopImmediatePropagation(); qrHide(); }
+    else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && !e.target.matches("input,textarea,select")){ e.preventDefault(); e.stopImmediatePropagation(); qrStep(e.key === "ArrowRight" ? 1 : -1); }
+    return;
+  }
+  if (!$("qrScan").classList.contains("hide") && e.key === "Escape"){ e.preventDefault(); e.stopImmediatePropagation(); qsClose(); }
+}, true);
+
+/* the phone's scanner: the rear camera in a full-screen sheet; BarcodeDetector where the browser has it, jsQR otherwise */
+const QS = {st:{}, stream:null, run:false, t:0, cv:null, read:null, bad:false};
+async function qrReader(){
+  if (QS.read) return QS.read;
+  try{ if ("BarcodeDetector" in window && (await BarcodeDetector.getSupportedFormats()).includes("qr_code")){
+    const d = new BarcodeDetector({formats:["qr_code"]});
+    return QS.read = async src => { const r = await d.detect(src); return r.length ? r[0].rawValue : ""; }; } }catch(e){}
+  const jsQR = await loadVendor("read");
+  return QS.read = async src => { let im = src;
+    if (!(src instanceof ImageData)){ im = src.getContext("2d", {willReadFrequently:true}).getImageData(0, 0, src.width, src.height); }
+    const r = jsQR(im.data, im.width, im.height, {inversionAttempts:"dontInvert"}); return r ? r.data : ""; };
+}
+/* one picture (a canvas or ImageData) -> the text of the QR code in it, or "" */
+async function qrRead(src){ return (await qrReader())(src); }
+/* one decoded text -> collected; answers what E.qrAdd answered */
+function qrFeed(text){
+  const r = E.qrAdd(QS.st, text);
+  if (r === "bad"){ if (!E.qrGot(QS.st) && !QS.bad){ QS.bad = true; qsSay("That isn't a code from MW. On the PC open Settings → Backup → Show as QR code."); } return r; }
+  if (r === "dup") return r;
+  QS.bad = false; const f = $("qsFrame"); f.classList.add("hit"); setTimeout(() => f.classList.remove("hit"), 250);
+  qsSay(r === "reset" ? "A different code: starting over with it." : "");
+  if (r === "done") qsDone();
+  return r;
+}
+function qsSay(msg){
+  const n = QS.st.n || 0, got = E.qrGot(QS.st);
+  $("qsSt").textContent = msg || (!n ? "Point the camera at the code on your PC" : got === n ? "Got it" : `Got ${got} of ${n}`);
+  $("qsBar").style.width = n ? (got / n * 100) + "%" : "0";
+}
+async function qsOpen(){
+  QS.st = {}; QS.bad = false; $("qsErr").textContent = ""; $("qsGo").hidden = true;
+  $("qrScan").classList.remove("hide"); qsSay(); qsStart();
+}
+async function qsStart(){
+  $("qsErr").textContent = ""; $("qsGo").hidden = true; qsSay();
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return qsFail(window.isSecureContext ? "nocam" : "https");
+  // the camera is asked for first, straight from the tap; the reader loads meanwhile
+  const camP = md.getUserMedia({audio:false, video:{facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:720}}}), libP = qrReader();
+  let stream;
+  try{ stream = await camP; }catch(e){ libP.catch(() => {}); const nm = e && e.name;
+    return qsFail(nm === "NotAllowedError" || nm === "SecurityError" ? "denied" : nm === "NotFoundError" || nm === "OverconstrainedError" ? "nocam" : "other", e); }
+  try{ await libP; }catch(e){ stream.getTracks().forEach(t => t.stop()); return qsFail("lib", e); }
+  if ($("qrScan").classList.contains("hide") || document.hidden){ stream.getTracks().forEach(t => t.stop()); return; }   // closed while the camera started
+  qsStop(); QS.stream = stream;
+  const v = $("qsV"); v.srcObject = stream; try{ await v.play(); }catch(e){}
+  QS.run = true; qsTick();
+  mwLog("info", "QR scanner: camera on");
+}
+function qsTick(){
+  if (!QS.run) return;
+  const v = $("qsV"), next = () => { if (QS.run) QS.t = setTimeout(qsTick, 120); };
+  if (v.readyState < 2 || !v.videoWidth) return next();
+  // the centre square of the picture (the viewfinder sits inside it), at most 800 px a side
+  const s = Math.min(v.videoWidth, v.videoHeight), side = Math.min(s, 800), cv = QS.cv || (QS.cv = document.createElement("canvas"));
+  if (cv.width !== side){ cv.width = cv.height = side; }
+  cv.getContext("2d", {willReadFrequently:true}).drawImage(v, (v.videoWidth - s) / 2, (v.videoHeight - s) / 2, s, s, 0, 0, side, side);
+  qrRead(cv).then(t => { if (t && QS.run) qrFeed(t); }).catch(() => {}).finally(next);
+}
+function qsStop(){
+  QS.run = false; clearTimeout(QS.t);
+  if (QS.stream){ QS.stream.getTracks().forEach(t => t.stop()); QS.stream = null; mwLog("info", "QR scanner: camera off"); }
+  const v = $("qsV"); if (v.srcObject){ v.pause(); v.srcObject = null; }
+  if (QS.cv){ QS.cv.width = QS.cv.height = 0; QS.cv = null; }
+}
+function qsClose(){ qsStop(); QS.st = {}; $("qrScan").classList.add("hide"); const b = $("bScan"); if (b) b.focus({preventScroll:true}); }
+function qsFail(kind, e){
+  qsStop();
+  const how = {
+    denied: IOS ? (IOS_APP ? "MW isn't allowed to use the camera. Tap Try again and choose Allow when iPhone asks. If it doesn't ask, open iPhone Settings → Safari → Camera and choose Ask or Allow."
+                           : "MW isn't allowed to use the camera. Open iPhone Settings → Safari → Camera, choose Ask or Allow, then tap Try again.")
+                : "MW isn't allowed to use the camera. Allow the camera for this site in the browser's settings, then tap Try again.",
+    nocam: "No camera was found.", https: "The camera only works when MW is opened over https.",
+    lib: "The code reader didn't load" + (e && e.message ? " (" + e.message + ")" : "") + ".",
+    other: "The camera didn't start" + (e && e.name ? " (" + e.name + ")" : "") + ". Close any other app that uses it, then tap Try again."}[kind];
+  $("qsErr").textContent = how + " Or close this and use the box: Paste, or Choose a backup file.";
+  $("qsGo").textContent = "Try again"; $("qsGo").hidden = kind === "nocam" || kind === "https";
+  qsSay(" ");
+  mwLog("warn", "QR scanner: " + kind + (e && e.name ? " (" + e.name + ")" : ""));
+}
+async function qsDone(){
+  const n = QS.st.n, packed = E.qrJoin(QS.st);
+  qsStop(); QS.st = {};
+  if (!packed){ qsSay("The parts didn't fit together."); $("qsGo").textContent = "Scan again"; $("qsGo").hidden = false; mwLog("warn", "QR scanner: " + n + " parts didn't fit together"); return; }
+  let text;
+  try{ text = await E.qrUnpack(packed); }
+  catch(e){ qsSay(" "); $("qsErr").textContent = "Couldn't unpack the code: " + e.message + "."; $("qsGo").textContent = "Scan again"; $("qsGo").hidden = false; mwLog("warn", "QR scanner: unpack failed (" + e.message + ")"); return; }
+  qsClose();
+  if ($("sheet").classList.contains("hide") || curTab !== "backup") openSheet("backup");
+  const box = $("bTxt"); box.value = text; box.dispatchEvent(new Event("input"));
+  let ok = false; try{ ok = E.validCfg(JSON.parse(text)); }catch(e){}
+  $("bErr").textContent = ok ? "" : "The code came through, but it doesn't look like an MW backup.";
+  toast(ok ? "Got your setup from the PC. Check it, then tap Restore" : "That code isn't an MW backup");
+  $("bRestore").scrollIntoView({block:"center", behavior:"smooth"});
+  mwLog("info", `QR scanner: got ${n} part(s), ${text.length} characters`);
+}
+$("qsX").onclick = qsClose;
+$("qsGo").onclick = () => { if ($("qsGo").textContent === "Scan again") QS.st = {}; qsStart(); };
+document.addEventListener("visibilitychange", () => {   // the camera goes off whenever MW leaves the screen
+  if (!document.hidden || $("qrScan").classList.contains("hide") || !QS.stream) return;
+  qsStop(); const n = QS.st.n, got = E.qrGot(QS.st);
+  qsSay(n ? `Got ${got} of ${n}. The camera turned off while MW was away.` : "The camera turned off while MW was away.");
+  $("qsGo").textContent = "Turn the camera back on"; $("qsGo").hidden = false;
+});
 
 /* ---------- 4.4: color-blind colors, sparkline readout, market brief, Ctrl+K ---------- */
 const BULK_HINT = 'Commas, spaces or new lines all work; prefixes like "NASDAQ:" are dropped. New tickers start with the default dip rules.';
@@ -4360,7 +4538,7 @@ const WHATS_NEW = {ver:"7.0.0", url:"https://github.com/awpmap/market-widget/blo
   "<b>An iPhone layout.</b> Five tabs, 44 px buttons, no zoom when you type, and Home shows the day on one screen.",
   "<b>Fresh on return.</b> Prices update the moment you open MW. Older ones are dimmed until they do, and an alert MW only noticed on return says so.",
   "<b>One data key, two MWs.</b> The phone prices from Alpaca and asks Finnhub for less, so the PC stops hitting the free limit. The phone never sends ntfy or Healthchecks.",
-  "<b>Add it to your Home Screen.</b> In Safari tap Share → Add to Home Screen, and MW opens full screen like an app.",
+  "<b>Home Screen, then a QR code.</b> In Safari tap Share → Add to Home Screen. Then on the PC open Settings → Backup → Show as QR code, and in MW on the iPhone tap Scan from my PC: your setup moves screen to camera, through no email or cloud.",
   "<b>On the PC:</b> digits line up, a flat day's breadth bar is grey, Compact headers sit in place, and a <code>#t=AAA</code> link opens that chart."]};
 function renderWhatsNew(){
   const el = $("whatsnew"); if (!el) return;

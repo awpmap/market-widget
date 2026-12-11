@@ -52,6 +52,12 @@ function dailyBars(sym, today) {
 }
 const quote = s => { const c = priceOf(s), pc = pcOf(s); return {c, pc, d:c - pc, dp:(c / pc - 1) * 100, h:Math.max(pc, c), l:Math.min(pc, c), o:pc, t:Math.floor(simNow / 1000)}; };
 
+/* 7.0: a big made-up backup for the QR code checks (60 tickers T0X..., notes that don't compress away, fake keys) */
+const QR_T = Array.from({length:60}, (_, i) => "T" + i.toString(36).toUpperCase() + "X");
+const QR_BIG = JSON.stringify({holdings:QR_T.slice(0, 25).map((sym, i) => ({sym, shares:3 + i, acct:i % 2 ? "Roth" : "Taxable"})), fixed:[{name:"Cash (Taxable)", value:1000}],
+  watch:QR_T.map((sym, i) => ({sym, note:"made-up note " + (i * 7919 % 10007).toString(36) + " " + (i * 104729 % 99991).toString(36), dayDrop:2 + i % 4, levels:[10 + i, 5 + i], near:1.5})),
+  _keys:{key:"test-qr-finnhub", tdKey:"test-qr-td"}});
+
 async function mock(page) {
   await page.route(/https:\/\/finnhub\.io\/.*/, route => {
     const u = new URL(route.request().url()), p = u.pathname.replace("/api/v1/", ""), sym = u.searchParams.get("symbol");
@@ -2088,6 +2094,50 @@ The change in total nonfarm payroll employment for September was revised down by
     }
     check(!D.errs.length, "desktop: no page errors (#t= links)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
     await D.c.close(); }
+  /* 7.0: Settings → Backup → Show as QR code (desktop, 420 px; then the desktop app's 400 x 700). The codes are read back
+     with jsQR in the page and must give the identical backup text. Every ticker and key here is made up. */
+  { const D = await deskPage({wait:4000}), p = D.p, reqs = [];
+    const vis = (p, sel) => p.evaluate(s => { const e = document.querySelector(s); return !!e && e.getClientRects().length > 0; }, sel);
+    p.on("request", r => reqs.push(r.url()));
+    check(await p.evaluate(() => typeof window.qrcode === "undefined" && typeof window.jsQR === "undefined" && !document.querySelector('script[src*="qrcode"],script[src*="jsQR"]')), "QR: the code libraries aren't loaded until a code is shown or scanned");
+    await p.evaluate(() => openSheet("backup")); await D.adv(300, 100);
+    check(await vis(p, "#bQr") && !(await p.locator("#bScan").count()), "QR (desktop): Backup has Show as QR code, and no Scan button");
+    await p.locator("#bTxt").fill(QR_BIG); await p.locator("#bQr").click();
+    for (let i = 0; i < 20 && !(await p.evaluate(() => QR.frames.length)); i++) await p.waitForTimeout(50);
+    const q1 = await p.evaluate(async () => { const cv = document.getElementById("qrCv"), r = cv.getBoundingClientRect(), w = document.querySelector("#qr .qrwin").getBoundingClientRect(), pk = await E.qrPack(document.getElementById("bTxt").value);
+      return {n:QR.frames.length, want:Math.ceil(pk.length / E.QR_MAX), part:document.getElementById("qrPart").textContent, cvw:cv.width, cssw:r.width, left:r.left, right:r.right, wTop:w.top, wBot:w.bottom, vw:innerWidth, vh:innerHeight,
+        open:!document.getElementById("qr").classList.contains("hide"), auto:document.getElementById("qrAuto").checked,
+        warn:/This code holds your portfolio \(and keys if ticked\)\. Show it only to your own phone\./.test(document.getElementById("qr").innerText), cam:/not the iPhone's Camera app/.test(document.getElementById("qr").innerText),
+        white:(g => { const d = g.getImageData(0, 0, 3, 3).data; return d.every((v, k) => k % 4 === 3 || v === 255); })(cv.getContext("2d")),
+        url:QR.frames.some(f => /:\/\/|^https?:/i.test(f)) }; });
+    check(q1.open && q1.n > 1 && q1.n === q1.want && q1.part === `Part 1 of ${q1.n}`, `QR (desktop): a big backup (${QR_BIG.length} characters) shows as ${q1.n} codes, "Part 1 of ${q1.n}"`);
+    check(q1.cvw > 0 && q1.cssw >= 300 && q1.left >= 0 && q1.right <= q1.vw && q1.wTop >= 0 && q1.wBot <= q1.vh, `QR (desktop): the code is large and fits the 420 px window (${Math.round(q1.cssw)} px)`);
+    check(q1.white && q1.warn && q1.cam && !q1.url && q1.auto, "QR (desktop): white quiet zone, the one-line warning, the Camera-app line, no link in any code, auto-advance on");
+    await D.adv(1600, 100);
+    check(await p.evaluate(() => document.getElementById("qrPart").textContent) === `Part 2 of ${q1.n}`, "QR (desktop): the next part shows after 1.5 seconds");
+    // read every part back off the screen (Next / Back), join and unpack: the identical backup text
+    await p.locator("#qrPrev").click();
+    const parts = [];
+    for (let i = 0; i < q1.n; i++){ parts.push(await p.evaluate(() => qrRead(document.getElementById("qrCv")))); if (i < q1.n - 1) await p.locator("#qrNext").click(); }
+    check(await p.evaluate(() => !document.getElementById("qrAuto").checked), "QR (desktop): Next or Back stops the auto-advance");
+    const back = await p.evaluate(async ps => { const st = {}; let last = ""; for (const t of ps.slice().reverse()) last = E.qrAdd(st, t); const j = E.qrJoin(st); return {last, text:j ? await E.qrUnpack(j) : null}; }, parts);
+    check(back.last === "done" && back.text === QR_BIG, "QR (desktop): every rendered code reads back with jsQR, and together they give the identical backup text");
+    check(await p.evaluate(() => typeof window.jsQR === "function" && !!document.querySelector('script[src="vendor/jsQR-1.4.0.js"]')), "QR: the reader library loads from MW's own vendor folder on first use");
+    // the desktop app's window
+    await p.setViewportSize({width:400, height:700}); await D.adv(300, 100);
+    check(await p.evaluate(() => { const r = document.getElementById("qrCv").getBoundingClientRect(), w = document.querySelector("#qr .qrwin").getBoundingClientRect(); return r.right <= innerWidth && w.bottom <= innerHeight && r.width >= 250; }), "QR (desktop app, 400 x 700): the code scales to the window");
+    await p.keyboard.press("Escape"); await D.adv(200, 100);
+    check(await p.evaluate(() => document.getElementById("qr").classList.contains("hide") && document.getElementById("qrCv").width === 0 && !QR.frames.length && !document.getElementById("sheet").classList.contains("hide")), "QR (desktop): Esc closes the code (and wipes it), Settings stays open");
+    // a small backup is one code: no Back / Next
+    await p.locator("#bTxt").fill(JSON.stringify({holdings:[{sym:"AAA", shares:1}], watch:[{sym:"AAA", levels:[]}]})); await p.locator("#bQr").click();
+    for (let i = 0; i < 20 && !(await p.evaluate(() => QR.frames.length)); i++) await p.waitForTimeout(50);
+    check(await p.evaluate(() => QR.frames.length === 1 && document.getElementById("qrNav").hidden && document.getElementById("qrAutoL").hidden && getComputedStyle(document.getElementById("qrNav")).display === "none"), "QR (desktop): a small backup is one code, with no Back or Next");
+    await p.locator("#qrX").click();
+    const own = new URL(BASE).origin, off = reqs.filter(u => !u.startsWith(own) && !/finnhub\.io|twelvedata\.com|alpaca\.markets|api\.github\.com|sentry/.test(u));
+    check(!off.length && !reqs.some(u => /MWQR|\bZ[A-Za-z0-9_-]{40}/.test(u)), "QR: nothing about the code goes over the network" + (off.length ? " (" + off.slice(0, 3).join(" | ") + ")" : ""));
+    check(await p.evaluate(big => !logBuf.some(l => l.includes("T0X") || l.includes("MWQR") || l.includes(big.slice(20, 60))) && logBuf.some(l => /shown as a QR code: \d+ part\(s\), \d+ characters/.test(l)), QR_BIG), "QR: the log says how many parts and characters, never the content");
+    check(!D.errs.length, "QR (desktop): no page errors" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
+    await D.c.close(); }
 }
 
 /* ===== PHONE HARNESS (7.0) BEGIN: iPhone contexts (Safari, the Home Screen app, 360 x 740, sideways). J1 to J13 here;
@@ -2395,6 +2445,67 @@ The change in total nonfarm payroll employment for September was revised down by
     await p.evaluate(() => closeSheet());
     check(G.errs.length === 0, "phone: no page errors (the Home Screen app, Lanes D and E)" + (G.errs.length ? ": " + G.errs.slice(0, 3).join(" | ") : ""));
     await G.c.close(); }
+
+  /* ---------- 7.0: Scan from my PC (the setup moves by QR code). The camera is a canvas stream that shows the PC's codes;
+     the codes are made in Node (zlib), so the iPhone side's DecompressionStream is checked against another deflater. ---------- */
+  { const QR_FR = E.qrFrames(await E.qrPack(QR_BIG));
+    /* a fake rear camera: a 720 x 1280 canvas stream with the PC's codes on a grey desk, the next code every 0.7 s */
+    const fakeCam = (p, mode) => p.addInitScript(([fr, mode]) => {
+      window.__cam = {asked:0, streams:[]};
+      navigator.mediaDevices.getUserMedia = async c => { window.__cam.asked++; window.__cam.c = c;
+        if (mode === "deny") throw new DOMException("Permission denied", "NotAllowedError");
+        if (!window.qrcode){ const s = document.createElement("script"); s.src = "vendor/qrcode-generator-2.0.4.js"; document.head.appendChild(s); await new Promise(r => s.onload = r); }
+        const cv = document.createElement("canvas"); cv.width = 720; cv.height = 1280; const g = cv.getContext("2d"); let i = 0;
+        const draw = () => { g.fillStyle = "#3a3f47"; g.fillRect(0, 0, 720, 1280); if (window.__camBlank) return; const q = window.qrcode(0, "M"); q.addData(fr[i % fr.length], "Byte"); q.make();
+          const m = q.getModuleCount(), px = Math.floor(600 / (m + 8)), x = (720 - (m + 8) * px) / 2, y = (1280 - (m + 8) * px) / 2;
+          g.fillStyle = "#fff"; g.fillRect(x, y, (m + 8) * px, (m + 8) * px); g.fillStyle = "#000";
+          for (let r = 0; r < m; r++) for (let k = 0; k < m; k++) if (q.isDark(r, k)) g.fillRect(x + (k + 4) * px, y + (r + 4) * px, px, px); };
+        draw(); setInterval(() => { i++; draw(); }, 700);
+        const st = cv.captureStream(15); window.__cam.streams.push(st); return st; };
+    }, [QR_FR, mode]);
+    const camOff = p => p.evaluate(() => window.__cam.streams.every(s => s.getTracks().every(t => t.readyState === "ended")));
+    const S = await phonePage(390, 844, {app:true, wait:8000, before:p => fakeCam(p, "ok")}), p = S.p;
+    await p.evaluate(() => openSheet("backup")); await S.settle(200);
+    check(await vis(p, "#bScan") && await vis(p, "#bQr") && /holds no link/.test(await p.locator("#shBody").innerText()), "phone: Backup has Scan from my PC (and Show as QR code), and says to scan inside MW");
+    await tap(S, "#bScan");
+    check(await p.evaluate(() => !document.getElementById("qrScan").classList.contains("hide") && window.__cam.asked === 1 && JSON.stringify(window.__cam.c.video.facingMode).includes("environment")), "phone: Scan from my PC opens a full-screen scanner with the rear camera");
+    let seen = "";
+    for (let i = 0; i < 160 && !(await p.evaluate(() => document.getElementById("qrScan").classList.contains("hide"))); i++){ await S.adv(250, 250); const t = await p.locator("#qsSt").innerText(); if (/^Got \d of \d$/.test(t)) seen = t; }
+    check(new RegExp(`^Got \\d of ${QR_FR.length}$`).test(seen), `phone: the scanner counts the parts ("${seen}")`);
+    check(await p.evaluate(big => document.getElementById("qrScan").classList.contains("hide") && document.getElementById("bTxt").value === big && !document.getElementById("bRestore").disabled, QR_BIG), `phone: all ${QR_FR.length} codes scanned through the camera give the identical backup in the box, ready to Restore`);
+    check(await camOff(p), "phone: the camera is off once the scan is done");
+    p.once("dialog", d => d.accept()); await tap(S, "#bRestore");
+    check(await p.evaluate(() => cfg.holdings.length === 25 && cfg.holdings[0].sym === "T0X" && settings.key === "test-qr-finnhub"), "phone: Restore brings in the scanned holdings and keys");
+    // the decoder entry with the PC's own rendering: parts out of order and twice, then a link someone else's code holds
+    await p.evaluate(() => { openSheet("backup"); document.getElementById("bTxt").value = ""; document.getElementById("bTxt").dispatchEvent(new Event("input")); });
+    const fed = await p.evaluate(async fr => { const out = [], cv = document.createElement("canvas"), q0 = await loadVendor("gen");
+      out.push(qrFeed("https://example.com/#setup=abc"), document.getElementById("qsSt").textContent);
+      for (const f of [fr[fr.length - 1], fr[0], fr[0], ...fr.slice(1, -1)]){ const q = q0(0, "M"); q.addData(f, "Byte"); q.make(); const m = q.getModuleCount(), px = 4;
+        cv.width = cv.height = (m + 8) * px; const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+        for (let r = 0; r < m; r++) for (let k = 0; k < m; k++) if (q.isDark(r, k)) g.fillRect((k + 4) * px, (r + 4) * px, px, px);
+        out.push(qrFeed(await qrRead(cv))); }
+      await new Promise(r => setTimeout(r, 0)); return out; }, QR_FR);
+    await S.settle(300);
+    check(fed[0] === "bad" && /isn't a code from MW/.test(fed[1]) && fed.includes("dup") && fed[fed.length - 1] === "done", "phone: the decoder takes parts in any order, skips repeats, and turns away a link");
+    check(await p.evaluate(big => document.getElementById("bTxt").value === big, QR_BIG), "phone: codes fed straight to the decoder give the identical backup too");
+    // MW leaves the screen mid-scan (the camera sees no code yet): the camera goes off, and comes back on a tap
+    await p.evaluate(() => { window.__camBlank = true; openSheet("backup"); }); await tap(S, "#bScan"); await S.adv(1500, 250);
+    await setHidden(p, true); await S.adv(300, 100);
+    check(await camOff(p) && await vis(p, "#qsGo") && /back on/.test(await p.locator("#qsGo").innerText()), "phone: the camera turns off when MW leaves the screen, with a button to turn it back on");
+    await setHidden(p, false); await tap(S, "#qsX");
+    check(await p.evaluate(() => document.getElementById("qrScan").classList.contains("hide")) && await camOff(p), "phone: Close shuts the scanner and the camera");
+    // the phone can show a code too, sized to the screen
+    await tap(S, "#bQr"); for (let i = 0; i < 20 && !(await p.evaluate(() => QR.frames.length)); i++) await p.waitForTimeout(50);
+    check(await p.evaluate(() => { const r = document.getElementById("qrCv").getBoundingClientRect(); return r.width >= 300 && r.right <= innerWidth; }), "phone: Show as QR code fits the 390 px screen");
+    await tap(S, "#qrX");
+    check(S.errs.length === 0, "phone: no page errors (QR scan)" + (S.errs.length ? ": " + S.errs.slice(0, 3).join(" | ") : ""));
+    await S.c.close();
+    const R = await phonePage(390, 844, {app:true, wait:6000, before:p => fakeCam(p, "deny")}), pr = R.p;
+    await pr.evaluate(() => openSheet("backup")); await R.settle(200); await tap(R, "#bScan"); await R.adv(500, 100);
+    const t = await pr.locator("#qsErr").innerText();
+    check(/isn't allowed to use the camera/.test(t) && /Settings → Safari → Camera/.test(t) && /Allow/.test(t) && /Paste/.test(t) && await vis(pr, "#qsGo"), "phone: a refused camera says how to allow it and points to the paste box");
+    check(R.errs.length === 0, "phone: no page errors (camera refused)" + (R.errs.length ? ": " + R.errs.slice(0, 3).join(" | ") : ""));
+    await R.c.close(); }
 
 }
 /* ===== PHONE HARNESS END ===== */

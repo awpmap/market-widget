@@ -67,6 +67,30 @@ the end.
   - A setup link no longer stores data keys inside the saved setup (see Desktop).
 - **A `#t=SYM` link opens that ticker's chart (J18),** in any browser.
 
+## Move your setup by QR code
+Your holdings, watchlist, alert rules (and, if you tick it, your data keys and settings) go straight from the PC's
+screen to the iPhone's camera. No email, no cloud, no server: nothing about it goes over the network.
+- **On the PC:** Settings → Backup → **Show as QR code**. It shows what is in the backup box, so tick "Include my data
+  keys and settings" first to bring the keys along. The text is compressed (deflate) and split into codes of at most
+  600 characters each (a version 19 code, 93 modules a side, at error correction M: big and black on white with a white margin, in
+  either theme). A big backup takes a few codes: "Part 1 of 3" with Back and Next, and by default the next part every
+  1.5 seconds. The code scales to the window, including the desktop app's narrow one. One line warns that the code
+  holds your portfolio (and keys if ticked) and is only for your own phone. Esc or ✕ closes it and wipes it.
+- **On the iPhone:** Settings → Backup → **Scan from my PC** opens the rear camera full screen with a square to aim
+  at. It counts the parts ("Got 2 of 3"), in any order, then fills the backup box and you tap Restore as before
+  (the usual question shows what changes). The camera turns off when the scan is done, when you close it, and
+  whenever MW leaves the screen (one tap turns it back on). If the camera is refused, it says where to allow it
+  (iPhone Settings → Safari → Camera, or Allow when the Home Screen app asks) and points to Paste and the backup file.
+- **Scan inside MW, not with the Camera app.** The code is plain text (`MWQR1:1/3:…`), never a link, so the Camera
+  app has nothing to open; and Safari keeps its own storage, apart from the Home Screen app.
+- **Libraries:** qrcode-generator 2.0.4 (Kazuhiko Arase, MIT) draws the codes and jsQR 1.4.0 (Apache-2.0) reads
+  them where the browser has no built-in BarcodeDetector (iPhone Safari has none). Both are in `vendor/` with their
+  licenses, load only when a code is shown or scanned, and are kept offline by the service worker. Nothing is
+  fetched from a CDN. The log notes only how many parts and characters, never the content.
+- Tests: `labdev/test/qr.test.mjs` (packing, framing, joining in any order, the CRC check) and QR checks in
+  `harness/browser.mjs`: the desktop codes are read back with jsQR and give the identical backup text, and the phone
+  scans them through a stand-in camera.
+
 ## Not in 7.0: iPhone widgets
 Scriptable widgets (J19-J20) were built and then taken out on the owner's call: MW stays a web app you add to the Home
 Screen. No widget script, setup code or Settings tab ships.
