@@ -2331,9 +2331,9 @@ The change in total nonfarm payroll employment for September was revised down by
 
   /* ---------- Lane D, J15: the phone never sends ntfy or Healthchecks ---------- */
   { const N = await phonePage(390, 844, {app:true, settings:{ntfy:"test-topic-x", hcUrl:"https://hc-ping.com/test-check"}}), p = N.p;
-    const n0 = sent.ntfy.length, h0 = sent.hc;
+    const out = []; p.on("request", r => { if (/^https:\/\/(ntfy\.sh|hc-ping\.com)\//.test(r.url())) out.push(r.url()); });   // this page only: the desktop pages still open keep their own pings
     px.JJJ = +(lvJ * 0.99).toFixed(2); await N.adv(6 * 60e3, 2000);
-    check(await p.evaluate(() => firedToday().log.length > 0) && sent.ntfy.length === n0 && sent.hc === h0, "phone: an alert and 6 minutes of market hours send nothing to ntfy or Healthchecks");
+    check(await p.evaluate(() => firedToday().log.length > 0) && !out.length, "phone: an alert and 6 minutes of market hours send nothing to ntfy or Healthchecks" + (out.length ? " (" + out.slice(0, 3).join(" | ") + ")" : ""));
     await p.evaluate(() => openSheet("notif"));
     const nt = await p.evaluate(() => document.getElementById("shBody").innerText);
     check(/This iPhone receives MW alerts in the ntfy app/.test(nt) && /never sends/.test(nt) && /ring\/silent switch/.test(nt) && /Notification for price, red-day and drop alerts/.test(nt), "phone: Settings → Notifications says what an iPhone can do (ntfy receives, ring switch, Notification)");
