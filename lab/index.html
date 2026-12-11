@@ -1018,10 +1018,6 @@ table.sc tr.sub td{color:var(--muted);font-size:10.5px}
 /* 7.0: the iPhone cards (the install card, a setup link opened in Safari); they only ever show on an iPhone */
 .ph-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 #iosHint .ios-steps{margin:8px 0 0;padding-left:20px} #iosHint .ios-steps li{margin:3px 0}
-/* 7.0: Settings → iPhone widget (J19) shows only on an iPhone or iPad */
-html:not(.ios) #tabs [data-tab="widget"]{display:none}
-.wg-steps{margin:0 0 14px;padding-left:22px} .wg-steps li{margin:0 0 12px;line-height:1.5} .wg-steps li .btn{margin:2px 0} .wg-steps a.btn{color:inherit;text-decoration:none}
-.wg-par{grid-template-columns:auto minmax(0,1fr)} .wg-par code{white-space:nowrap}
 /* ============ phone (7.0) ============
    Everything below hangs off html.phone (a touch screen with no mouse, set once by boot.js) or html.ios / html.ios-app,
    so the desktop app, the tray window and any browser with a mouse never see it. */
@@ -1199,10 +1195,6 @@ html.phone body.stale :is(.num,.pill){opacity:.55;transition:opacity .2s} html.p
   <div id="banner" role="alert"></div>
   <div id="blind" class="callout" role="alert"></div>
 
-  <div id="widgetNote" class="callout hide">
-    <b>Opened from a widget</b>
-    iOS opens widget links in Safari, which keeps its own data, apart from MW Beta on your Home Screen. Set this copy up once (Settings → Backup → Paste), or set the widget's tap to none.
-  </div>
 
   <div id="needKey" class="callout hide">
     <b>Welcome. One step to start.</b>
@@ -1285,7 +1277,6 @@ html.phone body.stale :is(.num,.pill){opacity:.55;transition:opacity .2s} html.p
     <button data-tab="markets">Markets</button>
     <button data-tab="layout">Layout</button>
     <button data-tab="backup">Backup</button>
-    <button data-tab="widget">iPhone widget</button>
     <button data-tab="diag">Diagnostics</button>
   </div>
   <div class="sh-b" id="shBody"></div>

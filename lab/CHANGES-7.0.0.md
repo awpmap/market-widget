@@ -1,13 +1,13 @@
 # MW 7.0.0: MW on your iPhone
 
 MW becomes a real iPhone app and stays a web app. The phone gets its own shell with five tabs, prices that are fresh
-the moment you open it, a fair share of the Finnhub key, and free Home Screen and Lock Screen widgets through
-Scriptable. Beta (`/lab/`) first: it goes live only after the phone checklist passes on an iPhone. Desktop app
+the moment you open it, a fair share of the Finnhub key, and an "Add to Home Screen" card so it opens like an app.
+Beta (`/lab/`) first: it goes live only after the phone checklist passes on an iPhone. Desktop app
 1.4.0 is unchanged.
 
 Everything phone-only sits behind one switch, `html.phone` (CSS) and `PHONE` (JS). boot.js sets it before the first
-paint on a touch-only screen (`(hover:none) and (pointer:coarse)`), never in the desktop app. iPhone-only text and
-the iPhone widget tab also need `html.ios`. The few changes that reach the desktop are real bugs and are listed at
+paint on a touch-only screen (`(hover:none) and (pointer:coarse)`), never in the desktop app. iPhone-only text also
+needs `html.ios`. The few changes that reach the desktop are real bugs and are listed at
 the end.
 
 ## Lane A: one phone switch and the iOS basics (J1-J5)
@@ -65,51 +65,17 @@ the end.
     everything saved in it.
   - Diagnostics starts with the device ("iPhone · Home Screen app · iOS 18.6") and has "Restart MW Beta".
   - A setup link no longer stores data keys inside the saved setup (see Desktop).
-- **A `#t=SYM` link opens that ticker's chart (J18),** in any browser. The widgets use it.
+- **A `#t=SYM` link opens that ticker's chart (J18),** in any browser.
 
-## Lane E: iPhone widgets through Scriptable (J19-J20)
-- **Settings → iPhone widget (J19),** shown only on an iPhone or iPad. It copies the widget script, makes a private
-  setup code and opens Scriptable. It lists what the code holds (the Finnhub key, the tickers you watch and hold,
-  your price alerts and red-day %, MW's address, the colour-blind setting) and what it never holds (share counts,
-  costs, amounts, accounts, notes, the other keys, the ntfy topic, the Healthchecks address). An 8-character code
-  ("Made from your setup now: code 3f9a1c07") tells you whether a widget has your latest setup.
-- **`lab/widgets/mw-widget.js` v1 (J20):** one generic Scriptable script, with nothing personal in it. Small, medium
-  and large Home Screen widgets and the three Lock Screen sizes. Each shows MW's colours, an arrow with every move,
-  the alert line in MW's words ("4.9% → $121", "at $121", "red day") and an honest "as of" time that turns amber
-  when prices are more than 20 minutes old in market hours. The Lock Screen never shows your alert prices.
-  `labdev/promote.mjs` copies `lab/widgets/` as it is.
-
-### Widget steps
-The full step-by-step guide is `lab/widgets/README.md`.
-1. Install **Scriptable** (free) from the App Store.
-2. In MW, Settings → iPhone widget → **Copy the widget script**. In Scriptable tap **+**, paste, name it
-   **MW Widget**.
-3. Back in MW, **Copy my setup code**, then **Open Scriptable** and choose **Paste setup code**.
-4. Add a Scriptable widget to the Home Screen or Lock Screen, choose **MW Widget** as its script and type a
-   Parameter if you like.
-
-### Parameter cheat sheet
-```
-<what> [| option=value] ...          | or ; separates the parts; case doesn't matter
-what      (empty) or watch    your watchlist, in MW's order
-          holdings            the stocks and ETFs you hold (tickers only)
-          alerts              tickers with a price alert, nearest first
-          market              SPY QQQ DIA IWM and your benchmark
-          AAA BBB CCC         up to 12 tickers, spaces or commas
-show=     pct (default) | chg | price      the main figure on each row
-rows=     N                   fewer rows than the size's default
-theme=    auto (default) | dark | light
-title=    text                a heading on medium and large
-tap=      mw (default) | none
-```
-Examples, with made-up tickers: `alerts | show=price`, `AAA, BBB | rows=2 | theme=dark`, `market | title=Market`.
-Anything the widget doesn't understand is listed in its footer after a "?", never an error.
+## Not in 7.0: iPhone widgets
+Scriptable widgets (J19-J20) were built and then taken out on the owner's call: MW stays a web app you add to the Home
+Screen. No widget script, setup code or Settings tab ships.
 
 ## Release (J21)
 - Version 7.0.0 (`E.VERSION`, `version.json`, the service worker's cache name). What's new: "New in MW Beta 7.0: MW
   on your iPhone", folded on the phone.
-- METHODS.md: "One key, several MWs" and "Widget data plan".
-- Tests: `labdev/test/phone.test.mjs` and `labdev/test/widget.test.mjs` (Node), a desktop block for Lanes D and E
+- METHODS.md: "One key, several MWs".
+- Tests: `labdev/test/phone.test.mjs` (Node), a desktop block for Lanes D and E
   and a phone section in `harness/browser.mjs` (Safari and the Home Screen app at 390×844, 360×740 and sideways),
   and `harness/phone-shots.mjs` for screenshots to look at by eye.
 - At promote time (not in the beta): the root manifest's `short_name` becomes "MW" and the root iPhone icon is
@@ -131,4 +97,4 @@ Changes that reach the desktop on purpose. Each is a real bug fix, or has no eff
   `@media (hover:hover)` (always true on a desktop) (J5).
 
 Not in 7.0 (owner decisions): alerts while MW is closed and the PC is off (Web Push from a revived GitHub checker or
-Cloudflare), a native iPhone or Android app, and Alpaca prices or sparklines in the widget.
+Cloudflare), a native iPhone or Android app, and Home Screen widgets.

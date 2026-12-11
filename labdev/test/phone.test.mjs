@@ -86,18 +86,17 @@ test("phone-only rules are written under html.phone or html.ios (the desktop kee
   assert.deepEqual(loose, []);
 });
 
-test("J2, J20: promote turns the iPhone title into MW and copies the widget script", async () => {
+test("J2: promote turns the iPhone title into MW", async () => {
   const os = await import("node:os"), { execFileSync } = await import("node:child_process");
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "mw-promote-"));
   execFileSync(process.execPath, [path.join(ROOT, "labdev/promote.mjs"), out], {stdio:"ignore"});
   const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="MW">/);
-  assert.doesNotMatch(html, /MW Beta/, "the widget note and the cards say MW");
-  assert.ok(fs.readFileSync(path.join(out, "widgets/mw-widget.js")).equals(fs.readFileSync(path.join(ROOT, "lab/widgets/mw-widget.js"))));
+  assert.doesNotMatch(html, /MW Beta/, "the cards say MW");
+  assert.ok(!fs.existsSync(path.join(out, "widgets")), "no widget folder");
   fs.rmSync(out, {recursive:true, force:true});
 });
 
-test("J19: the iPhone widget tab is in Settings, hidden without html.ios", () => {
-  assert.match(HTML, /<button data-tab="backup">Backup<\/button>\s*<button data-tab="widget">iPhone widget<\/button>/);
-  assert.ok(RULES.some(r => r.sel === 'html:not(.ios) #tabs [data-tab="widget"]' && /display:none/.test(r.decl)));
+test("no Scriptable widget: no widget tab or setup code", () => {
+  assert.doesNotMatch(HTML, /data-tab="widget"|widgetNote|Scriptable/);
 });

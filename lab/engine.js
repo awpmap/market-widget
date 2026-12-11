@@ -644,23 +644,6 @@ E.migrate = function (c) {
 };
 E.validCfg = c => !!(c && Array.isArray(c.holdings) && Array.isArray(c.watch));
 
-/* 7.0: the iPhone widget's private setup code (J19). Least privilege: the Finnhub key, the tickers you watch and hold,
-   your own price alerts and red-day %, MW's address and the colour-blind setting. Never share counts, costs, amounts,
-   accounts, notes or any other key. "MWW1." + base64url(JSON); hash8 is its fingerprint, shown in MW and in the widget. */
-E.b64url = s => (typeof btoa === "function" ? btoa(unescape(encodeURIComponent(s))) : Buffer.from(s, "utf8").toString("base64")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-E.hash8 = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, "0"); };   // FNV-1a
-E.widgetCode = function (cfg, settings, o) {
-  const today = o.today;
-  const w = (cfg.watch || []).filter(x => x.sym && x.on !== false).slice(0, 40).map(x => {
-    const ratio = x.split && today >= x.split.date ? x.split.ratio : 1;
-    const a = x.levelsOn !== false && E.levelsLive(x, today) ? (x.levels || []).map(L => +(L / ratio).toFixed(2)).filter(L => L > 0) : [];
-    const r = on(x, "redOn", "dayDrop") && +x.dayDrop > 0 ? +x.dayDrop : 0;
-    return Object.assign({s:String(x.sym).toUpperCase()}, a.length ? {a} : {}, a.length && x.lvUntil ? {u:x.lvUntil} : {}, r ? {r} : {});
-  });
-  const h = [...new Set((cfg.holdings || []).filter(x => x.sym).map(x => String(x.sym).toUpperCase()))].slice(0, 40);
-  const json = JSON.stringify({v:1, made:o.now, u:o.url, k:settings.key || "", cvd:settings.cvd ? 1 : 0, b:settings.bench || "", w, h});
-  return {code:"MWW1." + E.b64url(json), sum:E.hash8(json)};
-};
 /* what a restore or setup link would change, in words */
 E.cfgDiff = function (a, b) {
   const n = c => ({h:(c.holdings || []).length, f:(c.fixed || []).length, w:(c.watch || []).length});

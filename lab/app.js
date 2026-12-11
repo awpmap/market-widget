@@ -421,7 +421,7 @@ function session(){ return E.session(Date.now(), mstat, clockOpts()); }
 /* Each refresh prices every symbol once; stretch the interval so it stays under ~45 calls a minute. */
 function minRefreshSec(){ return Math.ceil(allSyms().length / 45 * 60); }   // leaves room for clicks, news and daily data
 function refreshMs(){ if (+settings.refresh === 0) return null; const s = session().s; return s==="open" ? Math.round(Math.max(30, +settings.refresh||60, minRefreshSec())*1000 * share.k) : s==="ext" ? 5*60e3 : 30*60e3; }
-/* 7.0: one Finnhub key, several MWs (the PC, the phone, the iPhone widgets). share.k is 1 until Finnhub answers 429, which a
+/* 7.0: one Finnhub key, several MWs (the PC and the phone). share.k is 1 until Finnhub answers 429, which a
    lone MW never gets (pump() keeps it to 55 a minute): then every refresh stretches ×1.5 (at most ×3), easing back 10% per
    clean minute, so two MWs settle under the limit instead of both coming back at full speed after the pause. */
 const share = {k:1, hit:0, dec:0};
@@ -3290,48 +3290,6 @@ function showTab(tab){
       if (v && !/^https:\/\/[^@\s]+@[^\s\/]+\/\d+$/.test(v)){ $("dSentryState").textContent = "That doesn't look like a Sentry DSN (it starts with https:// and ends with a number)."; return; }
       settings.sentryDsn = v; saveSettings(); initSentry(); $("dSentryState").textContent = v ? "Saved. Connecting…" : "Off."; mwLog("info", "Sentry " + (v ? "turned on" : "turned off")); };
   }
-  else if (tab==="widget"){   // 7.0 (J19): free Home Screen and Lock Screen widgets through Scriptable, and the private setup code
-    const make = () => E.widgetCode(cfg, settings, {today:etNow().date, url:location.origin + location.pathname, now:Date.now()});
-    const has = !!settings.key, sumLine = c => c ? `Made from your setup now · code <b>${esc(c.sum)}</b>. After you change your watchlist or alerts, copy it again.` : "";
-    B.innerHTML = `<p class="muted" style="margin-top:0;font-size:12px">Home Screen and Lock Screen widgets for ${esc(APP_NAME)}, through Scriptable, a free app. One script for every widget, and a private setup code from here.</p>
-      ${has ? "" : `<div class="callout"><b>Add your free Finnhub key first</b>The widgets price with the same key. <button class="btn" data-open-tab="general" style="margin-top:8px">Open Settings → General</button></div>`}
-      <ol class="wg-steps">
-        <li>Install <b>Scriptable</b> from the App Store (free).</li>
-        <li><button class="btn" id="wgScript" disabled>Loading…</button> then in Scriptable tap +, paste, and name it "MW Widget".<div id="wgBox"></div></li>
-        <li><button class="btn primary" id="wgCode" ${has ? "" : "disabled"}>Copy my setup code</button> then <a class="btn" id="wgOpen" href="scriptable:///run/MW%20Widget">Open Scriptable</a>. It runs MW Widget; choose "Paste setup code".</li>
-        <li>Add a Scriptable widget to the Home Screen or Lock Screen, choose the script "MW Widget", and type a Parameter (below).</li>
-      </ol>
-      <p class="note" id="wgSum">${sumLine(has && make())}</p>
-      <div class="field"><label>The setup code holds</label><p>Your Finnhub key, the tickers you watch and hold, your price alerts and red-day %, ${esc(APP_NAME)}'s address, and the color-blind setting.</p></div>
-      <div class="field"><label>It never holds</label><p>Share counts, costs, amounts, accounts, notes, the Twelve Data or Alpaca keys, the ntfy topic, or the Healthchecks address. Moving-average alerts (like 200d) stay in ${esc(APP_NAME)}: they move every day.</p></div>
-      <p class="note">Treat it like a password. Scriptable keeps it in the iPhone's keychain and clears it from the clipboard.</p>
-      <div class="field" style="margin-top:16px"><label>Parameter: what each widget shows</label>
-        <div class="kvs wg-par">
-          <code>(empty) or watch</code><span>your watchlist, in ${esc(APP_NAME)}'s order</span>
-          <code>holdings</code><span>the stocks and ETFs you hold (tickers only)</span>
-          <code>alerts</code><span>tickers with a price alert, nearest first</span>
-          <code>market</code><span>SPY, QQQ, DIA, IWM and your benchmark</span>
-          <code>AAA BBB CCC</code><span>up to 12 tickers, with spaces or commas</span>
-          <code>show=</code><span>pct (the default), chg or price: the main figure on each row</span>
-          <code>rows=</code><span>fewer rows than the size shows (small 3, medium 4, large 12)</span>
-          <code>theme=</code><span>auto (the default), dark or light</span>
-          <code>title=</code><span>a heading on medium and large</span>
-          <code>tap=</code><span>mw (the default: opens that chart) or none</span>
-        </div>
-        <p>Separate the parts with | or ;. Case doesn't matter. Examples: <code>alerts | show=price</code> · <code>AAA, BBB | rows=2 | theme=dark</code> · <code>market | title=Market</code>. Anything the widget doesn't understand is listed at its bottom, never an error.</p></div>
-      <p class="note">Widgets use the same free Finnhub key: at most 10 calls a minute, and only when iOS refreshes them. The Lock Screen never shows your alert prices.</p>`;
-    let script = "";
-    fetchT("widgets/mw-widget.js?v=" + APP_VERSION, {cache:"no-store"}).then(r => r.ok ? r.text() : Promise.reject(new Error("HTTP " + r.status)))
-      .then(t => { script = t; const b = $("wgScript"); if (b){ b.disabled = false; b.textContent = "Copy the widget script"; } })
-      .catch(() => { const b = $("wgScript"); if (b) b.textContent = "Couldn't load the script"; });
-    const showText = (t, note) => { $("wgBox").innerHTML = `<p class="note">${esc(note)}</p><textarea class="code" readonly spellcheck="false" style="height:120px">${esc(t)}</textarea>`; const a = $("wgBox").querySelector("textarea"); a.focus(); a.select(); };
-    B.onclick = e => {
-      const id = e.target.id;
-      if (id === "wgScript" && script) navigator.clipboard.writeText(script).then(() => toast("Script copied. In Scriptable tap +, paste, and name it MW Widget."), () => showText(script, "Long-press → Copy"));   // the write starts inside the tap: iOS allows it only there
-      if (id === "wgCode" && has){ const c = make(); $("wgSum").innerHTML = sumLine(c);
-        navigator.clipboard.writeText(c.code).then(() => toast("Setup code copied. Open Scriptable → MW Widget → Paste setup code."), () => showText(c.code, "Long-press → Copy. Treat it like a password.")); }
-    };
-  }
   else if (tab==="backup"){
     B.innerHTML = `${IOS_APP ? `<p class="callout" style="margin-top:0">Deleting the ${esc(APP_NAME)} icon deletes everything saved in it. Download a backup now and then.</p>` : ""}
       <div class="field"><label>Back up or move your setup</label><p>Holdings, funds and cash, watchlist and alert rules. Keep this private: it's your portfolio.</p>
@@ -3363,7 +3321,7 @@ function showTab(tab){
     $("bCopy").onclick = async ()=>{ try{ await navigator.clipboard.writeText($("bTxt").value); toast("Copied"); }catch(e){ $("bTxt").select(); document.execCommand("copy"); toast("Copied"); } };
     $("bDl").onclick = ()=>{ const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([$("bTxt").value], {type:"application/json"})); a.download = "mw-backup-" + etNow().date + ".json"; a.click(); };
     $("bRestore").onclick = ()=>{
-      try{ const c = JSON.parse($("bTxt").value); if (!E.validCfg(c)) throw new Error("this doesn't look like a widget backup");
+      try{ const c = JSON.parse($("bTxt").value); if (!E.validCfg(c)) throw new Error("this doesn't look like an MW backup");
         if (!confirm("Restore this backup?\n" + E.cfgDiff(cfg, c) + (c._keys || c._settings ? "\nIt also replaces your data keys and preferences." : ""))) return;
         if (c._keys){ if (c._keys.key) settings.key = String(c._keys.key); if (c._keys.tdKey) settings.tdKey = String(c._keys.tdKey); if (c._keys.alpKey && c._keys.alpSec){ settings.alpKey = String(c._keys.alpKey); settings.alpSec = String(c._keys.alpSec); } delete c._keys; hist = {}; loadHist.day = null; }
         if (c._settings && typeof c._settings === "object"){ BACKUP_SETTINGS.forEach(k => { if (c._settings[k] != null) settings[k] = c._settings[k]; }); document.documentElement.dataset.theme = settings.theme; applyCvd(); delete c._settings; }
@@ -3458,7 +3416,7 @@ function palCmds(){
   if (newsItems().some(nwIsNew)) C.splice(5, 0, {n:"News: mark all as read", run:()=>{ const n = nwMark(newsItems().map(x => x.id)); toast(`${n} headline${n === 1 ? "" : "s"} marked as read`); safe("news", renderNews); }});
   if (fundSyms().length && settings.tdKey) C.push({n:"Check mutual fund prices now", run:()=>{ loadNavs(true).then(()=>{ const fs = fundSyms().map(x => navs[x]).filter(n => n && n.nav > 0), d = fs.map(n => n.date).sort()[0]; toast(d ? "Funds are priced " + navDayLabel(d) + (d < E.navDueDate(Date.now()) ? ". Nothing newer is posted yet" : "") : "No fund prices came back"); }); }});
   if (cfg.holdings.length) C.push({n:"Copy market brief with my portfolio", run:()=>copyBrief(true)});
-  [...document.querySelectorAll("#tabs button")].filter(b => b.dataset.tab !== "widget" || IOS).forEach(b => C.push({n:"Settings: " + b.textContent.trim(), k:b.dataset.tab === "general" ? "," : "", run:()=>openSheet(b.dataset.tab)}));
+  [...document.querySelectorAll("#tabs button")].forEach(b => C.push({n:"Settings: " + b.textContent.trim(), k:b.dataset.tab === "general" ? "," : "", run:()=>openSheet(b.dataset.tab)}));
   [["dark","Dark"],["light","Light"],["auto",MATCH_OS]].forEach(([v, n]) => { if (settings.theme !== v) C.push({n:"Theme: " + n, run:()=>{ settings.theme = v; saveSettings(); document.documentElement.dataset.theme = v; toast("Theme: " + n); }}); });
   C.push({n:settings.cvd ? "Standard colors: up green, down red" : "Color-blind friendly colors: up blue, down orange", run:()=>{ settings.cvd = !settings.cvd; saveSettings(); applyCvd(); safe("redraw", renderAll); toast(settings.cvd ? "Up is blue, down is orange" : "Up is green, down is red"); }});
   if (settings.alpKey && settings.alpSec) C.push({n:settings.fast !== false ? "Turn fast prices off" : "Turn fast prices on", run:()=>{ settings.fast = settings.fast === false; saveSettings(); alpSt.pauseUntil = 0; fastSchedule(); safe("status", renderFrame); toast(alpOn() ? "Fast prices on" : "Fast prices off"); }});
@@ -3975,13 +3933,9 @@ function wallSec(ms){
   return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) / 1000;
 }
 function chOv(){ return Object.assign({ma50:true, ma200:true, lv:true, hi:true, er:true}, settings.chOv || {}); }
-/* 7.0 (J18): a #t=SYM link. iOS opens widget links in Safari, whose copy of MW keeps its own data: with no setup there,
-   say why instead of showing an empty welcome screen. */
-function openTicker(sym){
-  if (!settings.key && HTML.classList.contains("ios-safari")){ $("widgetNote").classList.remove("hide"); return; }
-  openChart(sym);
-}
-addEventListener("hashchange", () => {   // Safari reuses the open tab for the next widget tap
+/* 7.0 (J18): a #t=SYM link opens that ticker's chart. */
+function openTicker(sym){ openChart(sym); }
+addEventListener("hashchange", () => {   // a link opened in a tab that already shows MW
   const t = location.hash.match(TICKER_HASH); if (!t) return;
   try{ history.replaceState(null, "", location.pathname + location.search); }catch(e){}
   openTicker(t[1].toUpperCase());
@@ -4406,7 +4360,7 @@ const WHATS_NEW = {ver:"7.0.0", url:"https://github.com/awpmap/market-widget/blo
   "<b>An iPhone layout.</b> Five tabs, 44 px buttons, no zoom when you type, and Home shows the day on one screen.",
   "<b>Fresh on return.</b> Prices update the moment you open MW. Older ones are dimmed until they do, and an alert MW only noticed on return says so.",
   "<b>One data key, two MWs.</b> The phone prices from Alpaca and asks Finnhub for less, so the PC stops hitting the free limit. The phone never sends ntfy or Healthchecks.",
-  "<b>iPhone widgets.</b> Settings → iPhone widget sets up free Scriptable widgets for the Home Screen and Lock Screen.",
+  "<b>Add it to your Home Screen.</b> In Safari tap Share → Add to Home Screen, and MW opens full screen like an app.",
   "<b>On the PC:</b> digits line up, a flat day's breadth bar is grey, Compact headers sit in place, and a <code>#t=AAA</code> link opens that chart."]};
 function renderWhatsNew(){
   const el = $("whatsnew"); if (!el) return;

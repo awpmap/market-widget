@@ -2071,8 +2071,7 @@ The change in total nonfarm payroll employment for September was revised down by
       localStorage.setItem("mwlab_cfgHist", JSON.stringify([{t:Date.now(), why:"old", cfg:JSON.stringify(Object.assign({}, c, {_settings:{theme:"light"}}))}])); });
     await p.reload(); await D.adv(3000);
     check(await p.evaluate(() => !/test-key|_settings/.test(localStorage.getItem("mwlab_cfg") + localStorage.getItem("mwlab_cfgHist"))), "desktop: keys saved inside an older setup (and its History) are removed once");
-    // J19: the iPhone widget tab never shows on a PC
-    check(await p.evaluate(() => { openSheet("general"); const b = document.querySelector('#tabs [data-tab="widget"]'), hidden = !b.getClientRects().length; closeSheet(); return hidden; }), "desktop: no iPhone widget tab in Settings");
+    check(await p.evaluate(() => !document.querySelector('#tabs [data-tab="widget"]') && !document.getElementById("widgetNote")), "desktop: no widget tab or widget note left in the page");
     check(await p.evaluate(() => { openSheet("general"); const t = document.getElementById("shBody").innerText; closeSheet(); return /Stored on this PC/.test(t) && /^Match (Windows|system)$/.test(document.getElementById("sTheme").options[0].text) && !/this iPhone|Tap the/.test(t); }), "desktop: the wording stays \"this PC\" and \"Click\"");
     check(!D.errs.length, "desktop: no page errors (setup link)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
     await D.c.close(); }
@@ -2381,9 +2380,6 @@ The change in total nonfarm payroll employment for September was revised down by
     check(await p.evaluate(c => window.__clip[0] === location.origin + location.pathname + "#setup=" + c, code), "phone (Safari): Copy the setup code copies the link");
     p.once("dialog", d => d.accept()); await tap(D, '#update [data-upd="setuphere"]');
     check(await p.evaluate(() => cfg.holdings.length === 1 && cfg.holdings[0].sym === "KKK" && !document.getElementById("update").classList.contains("show")), "phone (Safari): Use it here in Safari applies it");
-    // J18: a widget link in Safari's copy with no setup explains itself
-    await p.evaluate(() => { settings.key = ""; saveSettings(); }); await p.goto(BASE + "?w=1#t=AAA"); await D.adv(3000);
-    check(await vis(p, "#widgetNote") && !(await vis(p, "#chart:not(.hide)")), "phone (Safari, no key): a widget's #t=AAA link explains Safari's separate copy instead of a chart");
     check(D.errs.length === 0, "phone: no page errors (Safari, Lanes D and E)" + (D.errs.length ? ": " + D.errs.slice(0, 3).join(" | ") : ""));
     await D.c.close(); }
   { const G = await phonePage(390, 844, {app:true, wait:8000}), p = G.p;
@@ -2395,15 +2391,7 @@ The change in total nonfarm payroll employment for September was revised down by
     check(await p.evaluate(() => { try{ return JSON.parse(document.getElementById("bTxt").value).holdings[0].sym === "KKK" && !document.getElementById("bRestore").disabled; }catch(e){ return false; } }), "phone (Home Screen app): Backup → Paste turns a setup link into a backup, ready to Restore");
     await p.evaluate(() => showTab("diag")); await G.settle(200);
     check(await p.evaluate(() => /iPhone · Home Screen app · iOS 18\.6 \(as Safari reports it\)/.test(document.getElementById("shBody").innerText) && !!document.getElementById("dRestart")), "phone (Home Screen app): Diagnostics starts with the device and offers Restart MW Beta");
-    // J19: the iPhone widget tab
-    await p.evaluate(() => showTab("widget")); await G.settle(1500);
-    check(await vis(p, '#tabs [data-tab="widget"]') && /Copy my setup code/.test(await p.locator("#shBody").innerText()), "phone: Settings has an iPhone widget tab with the four steps");
-    await tap(G, "#wgCode");
-    check(await p.evaluate(() => /^MWW1\.[A-Za-z0-9_-]+$/.test(window.__clip[0] || "")), "phone: Copy my setup code copies an MWW1. code");
-    check(await p.evaluate(() => { const c = window.__clip[0], j = JSON.parse(decodeURIComponent(escape(atob(c.slice(5).replace(/-/g, "+").replace(/_/g, "/"))))); return j.k === "test" && !JSON.stringify(j).includes("shares") && document.getElementById("wgSum").textContent.includes(E.hash8(JSON.stringify(j)).slice(0, 8)); }), "phone: the code holds the key and tickers, no share counts, and its fingerprint shows on the tab");
-    await tap(G, "#wgScript");
-    check(await p.evaluate(() => /^\/\/ Variables used by Scriptable/.test(window.__clip[1] || "") && /MWW_VERSION/.test(window.__clip[1])), "phone: Copy the widget script copies lab/widgets/mw-widget.js");
-    check(!(await noTemplate(p, ["general", "notif", "backup", "diag", "widget", "news", "funds"])).length, "phone: no settings tab shows a raw ${…}");
+    check(!(await noTemplate(p, ["general", "notif", "backup", "diag", "news", "funds"])).length, "phone: no settings tab shows a raw ${…}");
     await p.evaluate(() => closeSheet());
     check(G.errs.length === 0, "phone: no page errors (the Home Screen app, Lanes D and E)" + (G.errs.length ? ": " + G.errs.slice(0, 3).join(" | ") : ""));
     await G.c.close(); }
