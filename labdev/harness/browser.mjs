@@ -2219,6 +2219,8 @@ The change in total nonfarm payroll employment for September was revised down by
   check(await top() === 300, "phone: each page remembers where you were");
   { const at = await pA.evaluate(() => { const s = document.querySelector("#titlebar .spacer").getBoundingClientRect(), b = document.getElementById("titlebar").getBoundingClientRect(); return [s.left + s.width / 2, b.bottom - 24]; });
     await pA.touchscreen.tap(at[0], at[1]); await A.settle(); }
+  // the scroll back is smooth: it runs on the real clock, so give a slow machine up to 3 s to finish it
+  await pA.waitForFunction(() => document.getElementById("main").scrollTop < 1, null, {timeout:3000}).catch(() => {});
   check(await top() === 0, "phone: a tap on the bar's empty space goes back to the top");
   await scrollTo(300); await A.settle(200); await tap(A, '#tabbar [data-view="portfolio"]');
   check(await top() === 0, "phone: tapping the page you're on goes back to the top");
