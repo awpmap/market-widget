@@ -3246,7 +3246,7 @@ function showTab(tab){
   }
   else if (tab==="diag"){
     const iosVer = (navigator.userAgent.match(/OS (\d+)_(\d+)/) || []).slice(1).join(".");   // Safari may freeze the version it reports
-    B.innerHTML = `${PHONE ? `<div class="field"><label>Device</label><div class="kvs"><span>Device</span><b>${esc((IOS ? "iPhone" : "Phone") + (IOS_APP ? " · Home Screen app" : HTML.classList.contains("ios-safari") ? " · Safari" : "") + (IOS && iosVer ? " · iOS " + iosVer + " (as Safari reports it)" : ""))}</b></div>${IOS_APP ? `<button class="btn" id="dRestart" style="margin-top:8px">Restart ${esc(APP_NAME)}</button>` : ""}</div>` : ""}<div class="field"><label>Version</label>
+    B.innerHTML = `${PHONE ? `<div class="field"><label>Device</label><div class="kvs"><span>Running on</span><b>${esc((IOS ? "iPhone" : "Phone") + (IOS_APP ? " · Home Screen app" : HTML.classList.contains("ios-safari") ? " · Safari" : "") + (IOS && iosVer ? " · iOS " + iosVer + " (as Safari reports it)" : ""))}</b></div>${IOS_APP ? `<button class="btn" id="dRestart" style="margin-top:8px">Restart ${esc(APP_NAME)}</button>` : ""}</div>` : ""}<div class="field"><label>Version</label>
         <div class="kvs" id="dVer">${verDiag()}</div>
         <button class="btn" id="dChk" style="margin-top:8px">Check for updates</button> <button class="btn" data-methods="1" style="margin-top:8px">How every number is made</button></div>
       <div class="field"><label>How MW is doing</label>
