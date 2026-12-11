@@ -6,7 +6,7 @@
 (function (root) {
 "use strict";
 const E = {};
-E.VERSION = "6.6.1";
+E.VERSION = "7.0.0";
 
 /* ====================================================================================
    1. Calendar (NYSE). Source: NYSE Group release of 2025-12-23, "2026, 2027 and 2028 Holiday
@@ -626,6 +626,7 @@ E.watchState = function (prev, cov, now, ses, blindMins) {
 E.CFG_V = 2;
 E.migrate = function (c) {
   c = JSON.parse(JSON.stringify(c || {}));
+  delete c._keys; delete c._settings;   // backup envelope fields, applied by Restore before migrate; never stored inside the setup (7.0)
   c.holdings = Array.isArray(c.holdings) ? c.holdings : [];
   c.fixed = Array.isArray(c.fixed) ? c.fixed : [];
   c.watch = Array.isArray(c.watch) ? c.watch : [];
@@ -642,6 +643,7 @@ E.migrate = function (c) {
   return c;
 };
 E.validCfg = c => !!(c && Array.isArray(c.holdings) && Array.isArray(c.watch));
+
 /* what a restore or setup link would change, in words */
 E.cfgDiff = function (a, b) {
   const n = c => ({h:(c.holdings || []).length, f:(c.fixed || []).length, w:(c.watch || []).length});
@@ -2156,6 +2158,71 @@ E.econEvents = function (from, to) {
 /* how often to look for a result: every 15 s for the first 5 minutes, every minute to 2 hours, then every 10 minutes to a day */
 E.econPollMs = function (sinceRelease) { return sinceRelease < 5 * 60e3 ? 15e3 : sinceRelease < 2 * 3600e3 ? 60e3 : 10 * 60e3; };
 /* ===== ECON END ===== */
+
+/* ===== QR BEGIN (7.0): moving the setup from the PC to the phone by QR code, with no server in between =====
+   The backup text is packed (deflate-raw when the platform has CompressionStream, else plain UTF-8), written in
+   base64url and cut into frames "MWQR1:<i>/<n>:<id>:<chunk>". The id is the CRC-32 of the whole packed text, so a
+   frame from another backup starts the collection over and a wrong join is caught. A frame is text, never a link:
+   the iPhone's own Camera app finds nothing to open in it. Packing and unpacking are async (streams); the rest is pure. */
+E.QR_TAG = "MWQR1";
+E.QR_MAX = 600;   // characters of packed text per code: about a version 19 code at ECC level M (93 modules a side)
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+E.crc32 = function (s) {   // of a string's char codes (the packed text is plain ASCII)
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < s.length; i++) c = CRC_T[(c ^ s.charCodeAt(i)) & 255] ^ (c >>> 8);
+  return ((c ^ 0xFFFFFFFF) >>> 0).toString(16).padStart(8, "0");
+};
+const b64u = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = s => { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), out = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) out[i] = b.charCodeAt(i); return out; };
+const pipeBytes = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+/* the backup text -> "Z" + base64url(deflate-raw(UTF-8)), or "B" + base64url(UTF-8) without CompressionStream (or with opt.plain) */
+E.qrPack = async function (text, opt) {
+  const bytes = new TextEncoder().encode(String(text));
+  if (!(opt && opt.plain) && typeof CompressionStream === "function"){
+    try{ return "Z" + b64u(await pipeBytes(bytes, new CompressionStream("deflate-raw"))); }catch(e){ /* no deflate-raw here: send it plain */ }
+  }
+  return "B" + b64u(bytes);
+};
+E.qrUnpack = async function (packed) {
+  const kind = packed[0], bytes = unb64u(packed.slice(1));
+  if (kind === "B") return new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+  if (kind !== "Z") throw new Error("not an MW code");
+  if (typeof DecompressionStream !== "function") throw new Error("this browser can't unpack the code (it needs iOS 16.4 or later)");
+  return new TextDecoder("utf-8", {fatal:true}).decode(await pipeBytes(bytes, new DecompressionStream("deflate-raw")));
+};
+/* the packed text -> the frames, in parts of near-equal length, at most `max` characters each */
+E.qrFrames = function (packed, max) {
+  max = Math.max(16, max || E.QR_MAX);
+  const L = packed.length, n = Math.max(1, Math.ceil(L / max)), base = Math.floor(L / n), extra = L % n, id = E.crc32(packed), out = [];
+  for (let i = 0, at = 0; i < n; i++){ const len = base + (i < extra ? 1 : 0); out.push(E.QR_TAG + ":" + (i + 1) + "/" + n + ":" + id + ":" + packed.slice(at, at + len)); at += len; }
+  return out;
+};
+/* one scanned text -> {i, n, id, chunk}, or null for anything that isn't an MW frame (a link, someone else's code) */
+E.qrParse = function (text) {
+  const m = /^MWQR1:(\d{1,3})\/(\d{1,3}):([0-9a-f]{8}):([A-Za-z0-9_-]*)$/.exec(String(text || "").trim());
+  if (!m) return null;
+  const i = +m[1], n = +m[2];
+  return i >= 1 && i <= n ? {i, n, id:m[3], chunk:m[4]} : null;
+};
+/* collect frames in any order. st starts as {} and is changed in place. Answers:
+   "bad" (not an MW frame), "dup" (already have it), "new" (one more part), "reset" (a frame from another backup:
+   started over with it) or "done" (every part is in; E.qrJoin gives the packed text) */
+E.qrAdd = function (st, text) {
+  const f = E.qrParse(text); if (!f) return "bad";
+  let reset = false;
+  if (st.id !== f.id || st.n !== f.n){ reset = !!st.id; st.id = f.id; st.n = f.n; st.parts = {}; }
+  if (st.parts[f.i] != null) return "dup";
+  st.parts[f.i] = f.chunk;
+  return E.qrGot(st) === st.n ? "done" : reset ? "reset" : "new";
+};
+E.qrGot = st => st && st.parts ? Object.keys(st.parts).length : 0;
+/* every part in and the CRC matches -> the packed text; otherwise null */
+E.qrJoin = function (st) {
+  if (!st || !st.n || E.qrGot(st) !== st.n) return null;
+  let s = ""; for (let i = 1; i <= st.n; i++){ if (st.parts[i] == null) return null; s += st.parts[i]; }
+  return E.crc32(s) === st.id ? s : null;
+};
+/* ===== QR END ===== */
 
 if (typeof module !== "undefined" && module.exports) module.exports = E;
 else root.MWE = E;

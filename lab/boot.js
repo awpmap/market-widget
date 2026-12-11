@@ -1,5 +1,14 @@
 /* Runs first, before the page draws. The same file serves the beta (/lab/) and, after labdev/promote.mjs, the regular MW.
-   Regular MW: the one-time move to MW 4, then the beta switch. Both: the opening animation. */
+   Regular MW: the one-time move to MW 4, then the beta switch. Both: the phone switch, the theme and the opening animation. */
+/* 7.0: one phone switch, set once before the first paint and never changed while MW runs. A touch screen with no mouse
+   (and not the desktop app) gets html.phone; every phone-only rule and line of code hangs off it. iPhone and iPad add
+   html.ios plus ios-app (opened from the Home Screen) or ios-safari. Its own try, so a storage error can't skip it. */
+(function(){ try{
+  var D = document.documentElement, ua = navigator.userAgent || "", pf = navigator.platform || "";
+  if (!window.__TAURI__ && matchMedia("(hover:none) and (pointer:coarse)").matches) D.classList.add("phone");
+  if (/iP(hone|od|ad)/.test(ua + " " + pf) || (pf === "MacIntel" && navigator.maxTouchPoints > 1))
+    D.classList.add("ios", navigator.standalone === true ? "ios-app" : "ios-safari");
+}catch(e){} })();
 (function(){ try{
   var L = localStorage, BETA = /\/lab(\/|$)/.test(location.pathname), ns = BETA ? "mwlab_" : "mw_";
   if (BETA){
@@ -27,6 +36,8 @@
   }
   /* opening animation: only when the desktop app starts (or with #splash), never on background reloads */
   var st = JSON.parse(L.getItem(ns + "settings") || "{}");
+  // the right theme from the first frame (app.js sets the same value once it has loaded)
+  document.documentElement.dataset.theme = st.theme || "auto"; if (st.cvd) document.documentElement.dataset.cvd = "1";
   var cold = location.hash === "#splash" || (!!window.__TAURI__ && /tauri\.localhost|^tauri:/.test(document.referrer || ""));
   if (cold && st.splash !== false && !document.hidden) document.documentElement.classList.add("boot");
 }catch(e){} })();

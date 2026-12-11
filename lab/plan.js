@@ -417,7 +417,7 @@ function plRender(){
   const now = Date.now(), sum = $("plan-sum"), body = $("plan-body");
   if (!sum || !body) return;
   setT(sum, sumText(now));
-  if (settings.collapsed.plan || settings.compact || (settings.hideSec || {}).plan) return;
+  if (folded("plan") || isCompact() || (settings.hideSec || {}).plan) return;
   if (!PL.built) plBuild(body);
   const c = plCfg(), events = plEvents(now);
   // next up + the day's bar
@@ -430,6 +430,7 @@ function plRender(){
   const hb = $("pl-hotb"); hb.classList.toggle("on", !!c.hot); hb.setAttribute("aria-pressed", String(!!c.hot));
   setH($("pl-st"), levelsStatus(syms, now));
   const box = $("pl-rows"), models = syms.map(s => rowModel(s, now, c)), shown = c.hot ? models.filter(m => m.hot) : models;
+  if (PHONE){ const nHot = models.filter(m => m.hot).length; setT(hb, "Needs a look" + (nHot ? " " + nHot : "")); }   // 7.0: the count on the button
   const have = new Map([...box.children].filter(el => el.dataset && el.dataset.k).map(el => [el.dataset.k, el]));
   let prev = null;
   shown.forEach(m => { let el = have.get(m.sym); if (!el) el = mkRow(m.sym); have.delete(m.sym);

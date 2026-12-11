@@ -192,3 +192,34 @@ keeps calendar days. A change that rounds to 0.00% is flat: a grey tile, counted
 4/A, 144), proxies, 6-K, 10-Q, 10-K, 11-K, SD; 8-Ks whose only items are 5.07, 7.01, 8.01 or 9.01; and lines about
 conferences, webcasts, results dates, regular dividends and annual meetings. Everything else is important. Only
 important lines pop up by default (Settings → Notifications → "Which headlines pop up"); every line still shows in the list.
+
+## One key, several MWs (7.0)
+
+Finnhub's free key allows 60 calls a minute, shared by every MW that uses it: MW on the PC and MW on the iPhone. One MW alone never reaches the limit, because `pump()` holds it to 55 calls a minute (40 for
+background jobs such as news and daily data). Two together can, so the phone asks for less and both back off after
+a "too many calls" answer (429).
+
+- **The phone asks Finnhub for 10 symbols a refresh** while the market is open and Alpaca's fast prices are
+  healthy (`tickSyms()`). Alpaca prices every ticker in one call every 5 s; Finnhub keeps the consolidated close,
+  high and low current, 10 at a time, oldest Finnhub quote first, so with 40 symbols each gets one about every 4
+  minutes. Without Alpaca the phone asks for your own tickers, your benchmark and SPY, QQQ, DIA and IWM, and for
+  everything on the Markets page, on the first refresh and on every 4th. Off the phone, and outside market hours,
+  every refresh asks for everything as before.
+- **The share factor** (`share.k`) is 1 until Finnhub answers 429. Each 429 multiplies it by 1.5, up to 3 (two
+  answers within 5 s count once). The refresh interval in market hours is multiplied by it, and `pump()`'s limits
+  are divided by it (55/k and 40/k a minute; within 10 of the limit calls go one at a time). It falls by 10% for
+  every clean minute (no 429 in the last minute), back to 1 in about 10 minutes. The clock pill's pop-up says "Another
+  MW is using this key: refreshing every N s" while it is above 1.
+- **Twelve Data on the phone** gets 35% of each feature's daily share (`PHONE_CAPS`, for example history 98 of 280)
+  and 3 calls a minute instead of 7. The phone then spends at most about 280 of the 800 credits a day and leaves the
+  rest to the PC.
+
+Finnhub calls a minute while the market is open, with about 40 symbols and the 60 s refresh:
+
+| Who | Alone on the key | With the phone open |
+|---|---|---|
+| PC | about 45 (55 at most) | about 45; slower for a few minutes after a 429 |
+| Phone, with Alpaca | about 45 | about 10 |
+| Phone, without Alpaca | about 45 | your tickers + 5 a refresh; all on every 4th |
+| **Total (PC + phone with Alpaca)** | | **about 55** |
+
