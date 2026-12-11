@@ -79,7 +79,7 @@ async function mock(page) {
 /* phone shots: every page of the phone shell at iPhone sizes, a few sheets, landscape, and the desktop tray for comparison.
    Run: node labdev/harness/phone-shots.mjs [dir]   (default /tmp/phone-shots) */
 const IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1";
-const DEV = [["iphone", 390, 844], ["small", 360, 740], ["land", 844, 390], ["tray", 420, 900, "desktop"]];
+const DEV = [["iphone", 390, 844], ["app", 390, 844, "app"], ["small", 360, 740], ["land", 844, 390], ["tray", 420, 900, "desktop"]];   // iphone: Safari; app: the Home Screen app
 const CFG = {holdings:[{sym:"AAA", shares:10, acct:"Taxable"}, {sym:"BBB", shares:20, acct:"Roth"}, {sym:"QQQ", shares:2, acct:"Roth"}, {sym:"CCC", shares:5, acct:"Roth"}],
   fixed:[{name:"Cash (Taxable)", value:1000}, {name:"Cash (Roth)", value:500}],
   watch:[{sym:"AAA", dayDrop:3, offHigh:10, levels:[90, 80], near:1.5}, {sym:"BBB", dayDrop:3, levels:[], near:1.5}, {sym:"CCC", dayDrop:3, levels:[]},
@@ -88,6 +88,7 @@ const browser = await chromium.launch();
 for (const [name, w, h, kind] of DEV) {
   const phone = kind !== "desktop";
   const ctx = await browser.newContext(Object.assign({viewport:{width:w, height:h}, deviceScaleFactor:2, timezoneId:"America/Chicago"}, phone ? {isMobile:true, hasTouch:true, userAgent:IPHONE_UA} : {}));
+  if (kind === "app") await ctx.addInitScript(() => Object.defineProperty(navigator, "standalone", {get: () => true}));
   const page = await ctx.newPage(); const errs = [];
   page.on("pageerror", e => errs.push(e.message));
   await mock(page);
@@ -115,7 +116,8 @@ for (const [name, w, h, kind] of DEV) {
     await tap('#tabbar [data-view="news"]'); await snap("5-news");
     await tap('#tabbar [data-view="home"]');
   }
-  for (const [k, fn] of [["6-settings", () => openSheet("general")], ["7-watchlist-settings", () => openSheet("alerts")], ["8-layout-settings", () => openSheet("layout")]]) {
+  for (const [k, fn] of [["6-settings", () => openSheet("general")], ["7-watchlist-settings", () => openSheet("alerts")], ["8-layout-settings", () => openSheet("layout")],
+    ["11-notifications", () => openSheet("notif")], ["12-backup", () => openSheet("backup")], ["13-diagnostics", () => openSheet("diag")], ...(phone ? [["14-iphone-widget", () => openSheet("widget")]] : [])]) {
     await page.evaluate(fn); await settle(600); await snap(k);
     await page.evaluate(() => closeSheet()); await settle(300);
   }

@@ -4402,15 +4402,12 @@ if (NATIVE){
   main.addEventListener("scroll", () => { upd(); clearTimeout(last); last = setTimeout(upd, 150); }, {passive:true});
 })();
 /* ---------- what's new (6.0): one card, once, after an update that changes how the screen reads ---------- */
-const WHATS_NEW = {ver:"6.6.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-6.6.0.md", title:"New in MW Beta 6.6: fewer false alarms, quicker recovery", items:[
-  "<b>No false alarms at the open.</b> A stock that opens flat no longer fires a red-day or off-the-high alert against yesterday's numbers.",
-  "<b>Back in seconds after sleep or a Wi-Fi drop.</b> One failed burst no longer pauses prices for minutes.",
-  "<b>Mute keeps your price alerts.</b> Muting a ticker silences dip alerts only; your own price alerts and news still come through.",
-  "<b>News pops up only for important lines.</b> Insider filings, conference invites and routine forms stay in the list (Settings → Notifications to change).",
-  "<b>Alert distance shows the fall needed</b> (\"31.8% below\", measured from today's price), and phone alerts follow quiet hours.",
-  "<b>Backups carry all your settings</b>, can be restored from a file, and get a dated file name.",
-  "<b>Clearer screen:</b> the clock says the session (\"Pre-market · opens in 1h 12m\"), flat sectors are grey, 5D means 5 trading days, and focus is visible from the keyboard.",
-  "<b>Missed in 6.5:</b> sound, pop-ups, news pop-ups and phone alerts now all live in Settings → Notifications."]};
+const WHATS_NEW = {ver:"7.0.0", url:"https://github.com/awpmap/market-widget/blob/main/lab/CHANGES-7.0.0.md", title:"New in MW Beta 7.0: MW on your iPhone", items:[
+  "<b>An iPhone layout.</b> Five tabs, 44 px buttons, no zoom when you type, and Home shows the day on one screen.",
+  "<b>Fresh on return.</b> Prices update the moment you open MW. Older ones are dimmed until they do, and an alert MW only noticed on return says so.",
+  "<b>One data key, two MWs.</b> The phone prices from Alpaca and asks Finnhub for less, so the PC stops hitting the free limit. The phone never sends ntfy or Healthchecks.",
+  "<b>iPhone widgets.</b> Settings → iPhone widget sets up free Scriptable widgets for the Home Screen and Lock Screen.",
+  "<b>On the PC:</b> digits line up, a flat day's breadth bar is grey, Compact headers sit in place, and a <code>#t=AAA</code> link opens that chart."]};
 function renderWhatsNew(){
   const el = $("whatsnew"); if (!el) return;
   const seen = store.get("seenVer", "");

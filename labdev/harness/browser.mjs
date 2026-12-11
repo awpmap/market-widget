@@ -745,9 +745,9 @@ console.log("Per-share dollars and the 6.0 screen (6.0)");
   check(await p7.evaluate(() => !document.documentElement.classList.contains("phone")), "desktop app window (400 x 760): no phone class");
   // what's new: once, after the update
   const wn = await p7.locator("#whatsnew").innerText();
-  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 6\.6/.test(wn) && /Notifications/.test(wn), "after the update, one card says what is new in 6.6");
+  check(await p7.locator("#whatsnew.show").count() === 1 && /New in MW Beta 7\.0/.test(wn) && /iPhone/.test(wn), "after the update, one card says what is new in 7.0");
   await p7.locator('#whatsnew .btn[data-wn="ok"]').click(); await adv(300, 100);
-  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "6.6.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
+  check(await p7.locator("#whatsnew.show").count() === 0 && await p7.evaluate(() => { renderWhatsNew(); return JSON.parse(localStorage.getItem("mwlab_seenVer")) === "7.0.0" && !document.getElementById("whatsnew").classList.contains("show"); }), "Got it puts the card away for good");
   await adv(9 * 60e3, 5000);   // price history loads at 8 a minute
   // dollars for one share, next to the percent
   check(await pill(hA + " .ps") === pair("AAA") && await p7.locator(hA + " .ps .dchg.up").count() === 1, "a holding shows the day's change for one share in dollars, then in percent (" + await pill(hA + " .ps") + ")");
@@ -1746,9 +1746,9 @@ console.log("Data correctness and reliability (6.6)");
   {
     const {ctx, p, errs, adv} = await mkCtx(Date.parse("2026-11-07T17:00:00Z"), {key:"test", refresh:60, sound:"off"}, {holdings:[], fixed:[], watch:[{sym:"AAA"}]});
     let offline = false; const reloads = [];
-    await p.route(/\/market-widget\/lab\/version\.json.*/, route => offline ? route.abort() : route.fulfill({json:{widget:"6.9.9"}}));
+    await p.route(/\/market-widget\/lab\/version\.json.*/, route => offline ? route.abort() : route.fulfill({json:{widget:"9.9.9"}}));
     await p.route(/\/market-widget\/lab\/.*/, route => offline ? route.abort() : route.fallback());
-    p.on("framenavigated", f => { if (f === p.mainFrame() && /[?&]v=6\.9\.9/.test(f.url())) reloads.push(f.url()); });
+    p.on("framenavigated", f => { if (f === p.mainFrame() && /[?&]v=9\.9\.9/.test(f.url())) reloads.push(f.url()); });
     await p.goto(BASE); await adv(8000);
     await p.evaluate(() => reloadForUpdate()); await p.waitForLoadState("load");
     for (let i = 0; i < 3; i++) { await adv(62000, 2000); await p.waitForLoadState("load"); }
@@ -2134,7 +2134,7 @@ The change in total nonfarm payroll employment for September was revised down by
   const tap = async (P, sel) => { await P.p.locator(sel).first().tap(); await P.settle(); };
 
   /* ---------- iPhone Safari, 390 x 844 ---------- */
-  const A = await phonePage(390, 844, {seen:"6.5.0"}), pA = A.p;
+  const A = await phonePage(390, 844, {seen:"6.6.0"}), pA = A.p;
   // J1: the switch
   check(await pA.evaluate(() => ["phone", "ios", "ios-safari"].every(c => document.documentElement.classList.contains(c)) && !document.documentElement.classList.contains("ios-app") && PHONE && IOS && !IOS_APP), "phone: an iPhone in Safari gets phone ios ios-safari");
   // J3: the app bar
